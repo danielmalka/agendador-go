@@ -1,10 +1,10 @@
 //go:build !unix
 
-package exec
+package process
 
-import osexec "os/exec"
+import "os/exec"
 
 // configureProcessGroup keeps the default behavior: only the direct child is killed.
-func configureProcessGroup(cmd *osexec.Cmd) {
+func configureProcessGroup(cmd *exec.Cmd) {
 	cmd.Cancel = func() error { return cmd.Process.Kill() }
 }

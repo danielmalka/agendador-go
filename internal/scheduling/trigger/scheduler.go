@@ -1,20 +1,20 @@
-// Package cron adapts robfig/cron to the scheduling.Scheduler and scheduling.ScheduleValidator ports.
-package cron
+// Package trigger adapts robfig/cron to the scheduling.Scheduler and scheduling.ScheduleValidator ports.
+package trigger
 
 import (
 	"context"
 	"fmt"
 	"sync/atomic"
 
-	robfigcron "github.com/robfig/cron/v3"
+	"github.com/robfig/cron/v3"
 
 	"github.com/danielmalka/agendador-go/internal/scheduling"
 )
 
 // parser accepts 5-field specs, an optional leading seconds field and
 // descriptors such as @every and @daily. Validator and Scheduler share it.
-var parser = robfigcron.NewParser(
-	robfigcron.SecondOptional | robfigcron.Minute | robfigcron.Hour | robfigcron.Dom | robfigcron.Month | robfigcron.Dow | robfigcron.Descriptor,
+var parser = cron.NewParser(
+	cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor,
 )
 
 // Validator implements scheduling.ScheduleValidator using robfig/cron's parser.
@@ -35,7 +35,7 @@ func (*Validator) Validate(_ context.Context, s scheduling.Schedule) error {
 
 // Scheduler implements scheduling.Scheduler.
 type Scheduler struct {
-	cron     *robfigcron.Cron
+	cron     *cron.Cron
 	observer scheduling.Observer
 	baseCtx  context.Context // parent of every job context; canceled when Stop gives up waiting
 	cancel   context.CancelFunc
@@ -48,7 +48,13 @@ func NewScheduler(obs scheduling.Observer) *Scheduler {
 	if obs == nil {
 		obs = scheduling.ObserverFunc(func(context.Context, scheduling.Event) {})
 	}
-	return &Scheduler{cron: robfigcron.New(robfigcron.WithParser(parser)), observer: obs}
+	baseCtx, cancel := context.WithCancel(context.Background())
+	return &Scheduler{
+		cron:     cron.New(cron.WithParser(parser)),
+		observer: obs,
+		baseCtx:  baseCtx,
+		cancel:   cancel,
+	}
 }
 
 // Add registers fn on the job's schedule. A trigger is skipped while the
@@ -63,6 +69,7 @@ func (s *Scheduler) Add(_ context.Context, j scheduling.Job, fn func(ctx context
 
 // Start begins triggering jobs in the background.
 func (s *Scheduler) Start(ctx context.Context) error {
+	s.cancel()
 	s.baseCtx, s.cancel = context.WithCancel(context.WithoutCancel(ctx))
 	s.cron.Start()
 	return nil
@@ -71,17 +78,13 @@ func (s *Scheduler) Start(ctx context.Context) error {
 // Stop stops new triggers and waits for running jobs until ctx is done. If ctx
 // expires first, the jobs' context is canceled so their processes are killed.
 func (s *Scheduler) Stop(ctx context.Context) error {
-	if s.cancel != nil {
-		defer s.cancel()
-	}
+	defer s.cancel()
 	done := s.cron.Stop().Done()
 	select {
 	case <-done:
 		return nil
 	case <-ctx.Done():
-		if s.cancel != nil {
-			s.cancel()
-		}
+		s.cancel()
 		<-done // jobs return promptly once killed; the runner bounds the wait
 		return fmt.Errorf("waiting for running jobs: %w", ctx.Err())
 	}

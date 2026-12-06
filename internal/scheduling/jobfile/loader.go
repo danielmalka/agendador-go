@@ -1,5 +1,5 @@
-// Package yaml adapts YAML files to the scheduling.JobLoader port.
-package yaml
+// Package jobfile adapts YAML files to the scheduling.JobLoader port.
+package jobfile
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	yamlv3 "gopkg.in/yaml.v3"
+	"gopkg.in/yaml.v3"
 
 	"github.com/danielmalka/agendador-go/internal/scheduling"
 )
@@ -51,7 +51,7 @@ func (l *Loader) Load(ctx context.Context, path string) ([]scheduling.Job, error
 	defer f.Close()
 
 	var file fileDTO
-	dec := yamlv3.NewDecoder(f)
+	dec := yaml.NewDecoder(f)
 	dec.KnownFields(true)
 	if err := dec.Decode(&file); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse %s: %w", path, err)

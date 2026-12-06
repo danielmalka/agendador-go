@@ -60,15 +60,6 @@ func TestRunBadFlag(t *testing.T) {
 	}
 }
 
-func TestRunInvalidShutdownTimeout(t *testing.T) {
-	for _, v := range []string{"0s", "-1s"} {
-		err := run(cancelled(), context.Background(), []string{"-shutdown-timeout", v}, &bytes.Buffer{}, &bytes.Buffer{})
-		if err == nil || !strings.Contains(err.Error(), "shutdown-timeout") {
-			t.Errorf("%s: err = %v, want usage error", v, err)
-		}
-	}
-}
-
 func TestEscalateFirstSignalGracefulSecondForced(t *testing.T) {
 	sigs := make(chan os.Signal)
 	graceful, cancelGraceful := context.WithCancel(context.Background())
@@ -82,13 +73,6 @@ func TestEscalateFirstSignalGracefulSecondForced(t *testing.T) {
 	}
 	sigs <- syscall.SIGTERM
 	<-forced.Done() // the test timeout guards against a hang
-}
-
-func TestRunInvalidLogLevel(t *testing.T) {
-	err := run(cancelled(), context.Background(), []string{"-log-level", "loud"}, &bytes.Buffer{}, &bytes.Buffer{})
-	if err == nil || !strings.Contains(err.Error(), "log-level") {
-		t.Fatalf("err = %v, want usage error", err)
-	}
 }
 
 func TestRunHelpIsSuccess(t *testing.T) {

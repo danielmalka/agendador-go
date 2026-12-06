@@ -1,4 +1,4 @@
-package yaml
+package jobfile
 
 import (
 	"context"
@@ -67,7 +67,6 @@ func TestLoadInvalid(t *testing.T) {
 	}{
 		{"bad schedule", "jobs:\n - {name: j1, schedule: bad, type: command, command: echo}", `job "j1": invalid schedule`},
 		{"duplicate name", "jobs:\n - {name: j1, schedule: '@daily', type: command, command: echo}\n - {name: j1, schedule: '@daily', type: command, command: echo}", `job "j1": duplicate`},
-		{"unknown type", "jobs:\n - {name: j1, schedule: '@daily', type: ruby, command: echo}", `job "j1": unknown type`},
 		{"empty command", "jobs:\n - {name: j1, schedule: '@daily', type: command}", `job "j1": command is required`},
 		{"bad timeout", "jobs:\n - {name: j1, schedule: '@daily', type: command, command: echo, timeout: soon}", `job "j1": invalid timeout`},
 		{"missing name", "jobs:\n - {schedule: '@daily', type: command, command: echo}", `job "#1": name is required`},

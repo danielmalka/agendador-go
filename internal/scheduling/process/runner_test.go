@@ -1,4 +1,4 @@
-package exec
+package process
 
 import (
 	"context"
@@ -69,16 +69,20 @@ func TestRunCanceledContext(t *testing.T) {
 
 func TestRunEnv(t *testing.T) {
 	t.Setenv("AGD_INHERITED", "yes")
+	t.Setenv("AGD_OVERRIDE", "old")
 	j := cmdJob("env")
-	j.Env = map[string]string{"AGD_EXTRA": "42"}
+	j.Env = map[string]string{"AGD_EXTRA": "42", "AGD_OVERRIDE": "new"}
 	res, err := NewRunner(DefaultMaxOutput).Run(context.Background(), j)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"AGD_INHERITED=yes", "AGD_EXTRA=42"} {
+	for _, want := range []string{"AGD_INHERITED=yes", "AGD_EXTRA=42", "AGD_OVERRIDE=new"} {
 		if !strings.Contains(res.Stdout, want) {
 			t.Errorf("env output missing %q", want)
 		}
+	}
+	if strings.Contains(res.Stdout, "AGD_OVERRIDE=old") {
+		t.Errorf("inherited AGD_OVERRIDE should be overridden: %s", res.Stdout)
 	}
 }
 
