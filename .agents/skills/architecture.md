@@ -27,7 +27,7 @@ Sempre que esta habilidade estiver ativa e for solicitado um novo projeto ou fun
     │   └── postgres/    # Driven Adapter específico: persistência SQL (ex: PostgreSQL)
     │       └── book_storage.go
     ├── http/            # Driver Actors / Adapters (Protocolos de entrada)
-    │   └── gin/         # Adapter de Protocolo: Rotas e Handlers HTTP (ex: usando Gin)
+    │   └── server/      # Adapter de Protocolo: Rotas e Handlers HTTP (nome do papel, não da lib)
     │       └── handler.go
     └── event/
         └── kafka/       # Adapter de Mensageria: Consumidores ou Produtores (Kafka)
@@ -76,7 +76,12 @@ Fica estritamente proibido ao Claude gerar ou aceitar código com os seguintes p
    * Evite utilizar a palavra `Get` no início de funções de acesso para atributos simples.
    * ✅ *Correto:* `customer.Name`
    * ❌ *Incorreto:* `customer.GetName()`
-4. **Nomenclatura de Variáveis por Distância:**
+4. **Pacote com o nome da biblioteca:**
+   * Não nomeie o pacote de adapter como a lib que ele usa (`internal/http/fiber`): isso força apelido de import (`gofiber`). Use o papel (`server`) e importe a lib com o nome natural.
+   * Tipos também dizem o que são: `ErrorMessage`, não `DefaultResponse`.
+5. **Teste de integração por tecnologia:**
+   * Organize por fluxo (`integration_suite/`), não por tecnologia. Ida e volta com broker dentro do pacote do adapter é teste de serviço (`service_broker_test.go`, tag `integration`).
+6. **Nomenclatura de Variáveis por Distância:**
    * Loops e variáveis de escopo micro: use apenas um caractere (`i`, `x`).
    * Slices e arrays de escopo curto: use letras repetidas no plural (`var bb []Book`).
    * Escopo macro/longo: use nomes descritivos e autoexplicativos.
