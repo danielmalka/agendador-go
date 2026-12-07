@@ -1,12 +1,12 @@
-// Package exec runs jobs as OS processes, never through a shell.
-package exec
+// Package process runs jobs as OS processes, never through a shell.
+package process
 
 import (
 	"bytes"
 	"context"
 	"fmt"
 	"os"
-	osexec "os/exec"
+	"os/exec"
 	"time"
 
 	"github.com/danielmalka/agendador-go/internal/scheduling"
@@ -40,7 +40,7 @@ func (r *Runner) Run(ctx context.Context, j scheduling.Job) (scheduling.Result, 
 	}
 
 	bin, aa := j.Argv()
-	cmd := osexec.CommandContext(ctx, bin, aa...)
+	cmd := exec.CommandContext(ctx, bin, aa...)
 	cmd.Dir = j.WorkDir
 	cmd.Env = buildEnv(j.Env)
 	cmd.WaitDelay = waitDelay

@@ -29,7 +29,7 @@ Agendador de tarefas em Go. Lê um arquivo YAML com a lista de jobs e executa ca
 - Go `1.27.1` ou superior (campo `go` do `go.mod`), apenas para compilar.
 - Linux ou macOS. O isolamento por process group (`Setpgid` e kill do grupo) existe só em sistemas Unix.
 - Python 3 no `PATH` (ou outro interpretador informado em `interpreter`), apenas se você usar jobs `type: python`.
-- Windows: o código tem um caminho alternativo (`internal/scheduling/exec/runner_other.go`) que mata somente o processo direto, sem os netos. Esse caminho não é exercitado pelos testes do projeto; trate o Windows como não suportado.
+- Windows: o código tem um caminho alternativo (`internal/scheduling/process/runner_other.go`) que mata somente o processo direto, sem os netos. Esse caminho não é exercitado pelos testes do projeto; trate o Windows como não suportado.
 
 ## Instalação e build
 
@@ -387,18 +387,25 @@ journalctl -u agendador -f
 
 ### Docker
 
-Exemplo mínimo (apenas um trecho ilustrativo; ajuste a imagem do Go para a versão do seu `go.mod`). A imagem final inclui o Python para jobs `type: python`:
+Exemplo mínimo (apenas um trecho ilustrativo; ajuste a imagem do Go para a versão do seu `go.mod`). A imagem final inclui o Python para jobs `type: python` (para imagens apenas com `type: command`, é possível usar `FROM scratch` com usuário não-root):
 
 ```dockerfile
+# syntax=docker/dockerfile:1
 FROM golang:1.27 AS build
 WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -o /scheduler ./cmd/scheduler
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /scheduler ./cmd/scheduler
 
 FROM python:3-slim
+RUN useradd --system --no-create-home --uid 10001 agendador
 COPY --from=build /scheduler /usr/local/bin/scheduler
 COPY scripts/ /app/scripts/
 WORKDIR /app
+USER agendador
 ENTRYPOINT ["scheduler"]
 CMD ["-config", "/etc/agendador/jobs.yml"]
 ```
@@ -426,13 +433,14 @@ O `docker stop` envia `SIGTERM` ao PID 1 e espera 10 s por padrão; para usar um
 ## Arquitetura
 
 ```
-cmd/scheduler                  composition root: sinais, logger, injeção das dependências e saída de eventos/erros
-config                         carregamento e validação das flags/configurações da CLI
-internal/scheduling            domínio: entidades (Job, Result, Event), erros sentinela, ports e service (UseCase)
-internal/scheduling/yaml       driven adapter YAML da port JobLoader
-internal/scheduling/exec       driven adapter os/exec da port Runner
-internal/scheduling/cron       driven adapter robfig/cron das ports Scheduler e ScheduleValidator
-internal/scheduling/mock       test doubles das ports do domínio
+cmd/scheduler                     composition root: sinais, logger, injeção das dependências e saída de eventos/erros
+config                            carregamento e validação das flags/configurações da CLI
+internal/scheduling               domínio: entidades (Job, Result, Event), erros sentinela, ports e service (UseCase)
+internal/scheduling/jobfile       driven adapter YAML da port JobLoader
+internal/scheduling/process       driven adapter os/exec da port Runner
+internal/scheduling/trigger       driven adapter robfig/cron das ports Scheduler e ScheduleValidator
+internal/scheduling/mock          test doubles das ports do domínio
+integration_suite                 testes de integração por fluxo de negócio (tag integration)
 ```
 
 Ports (`internal/scheduling/scheduling.go`):
@@ -444,16 +452,16 @@ Ports (`internal/scheduling/scheduling.go`):
 - `Scheduler`: `Add(ctx, j, fn)`, `Start(ctx)`, `Stop(ctx)`
 - `Observer`: `Observe(ctx, e)`
 
-A direção das dependências é sempre dos adapters **para** o pacote de domínio `internal/scheduling`; o domínio não importa nenhum outro pacote do projeto nem frameworks/loggers. Só `cmd/scheduler` conhece os adapters concretos e traduz `Event`/erros para logs (`slog`) e código de saída. O loader recebe a validação de schedule por injeção (`ScheduleValidator`, implementada por `cron.Validator`), mantendo-o independente da biblioteca de cron.
+A direção das dependências é sempre dos adapters **para** o pacote de domínio `internal/scheduling`; o domínio não importa nenhum outro pacote do projeto nem frameworks/loggers. Só `cmd/scheduler` conhece os adapters concretos e traduz `Event`/erros para logs (`slog`) e código de saída. O loader recebe a validação de schedule por injeção (`ScheduleValidator`, implementada por `trigger.Validator`), mantendo-o independente da biblioteca de cron.
 
 ### Como acrescentar um novo tipo de job
 
 1. Em `internal/scheduling/scheduling.go`, adicione a constante `JobType` e aceite-a em `Job.Validate()`.
 2. Em `Job.Argv()` (mesmo arquivo), devolva o executável e os argumentos desse tipo.
-3. Se o tipo precisar de campo novo no YAML, acrescente-o em `jobDTO` e em `toJob` (`internal/scheduling/yaml/loader.go`) e em `scheduling.Job`.
-4. Acrescente testes em `internal/scheduling/job_test.go` e `internal/scheduling/yaml/loader_test.go`, documente o tipo neste README e atualize `configs/jobs.example.yml`.
+3. Se o tipo precisar de campo novo no YAML, acrescente-o em `jobDTO` e em `toJob` (`internal/scheduling/jobfile/loader.go`) e em `scheduling.Job`.
+4. Acrescente testes em `internal/scheduling/job_test.go` e `internal/scheduling/jobfile/loader_test.go`, documente o tipo neste README e atualize `configs/jobs.example.yml`.
 
-O runner (`internal/scheduling/exec`) não precisa mudar enquanto o novo tipo se resumir a "um executável com argumentos".
+O runner (`internal/scheduling/process`) não precisa mudar enquanto o novo tipo se resumir a "um executável com argumentos".
 
 ## Desenvolvimento
 
@@ -461,11 +469,12 @@ O runner (`internal/scheduling/exec`) não precisa mudar enquanto o novo tipo se
 |---|---|
 | `make build` | Compila para `bin/scheduler`. |
 | `make test` | `go test ./... -count=1`, com `-race` quando há cgo e `gcc`. |
+| `make test/integration` | Roda `integration_suite/` com `-tags integration` e `AGENDADOR_INTEGRATION=1`. |
 | `make cover` | Gera `coverage.out` e **falha se o coverage total for menor que 80%**. |
-| `make vet` | `go vet ./...`. |
+| `make vet` | `go vet -tags integration ./...`. |
 | `make run` | `go run ./cmd/scheduler -config configs/jobs.yml`. |
 
-Os testes do executor (`internal/scheduling/exec`) dependem de utilitários Unix (por exemplo, `sh`, `sleep`, `echo`) e dos recursos de process group; não rodam em Windows.
+Os testes do executor (`internal/scheduling/process`) e da suíte de integração dependem de utilitários Unix (por exemplo, `sh`, `sleep`, `echo`) e dos recursos de process group; não rodam em Windows.
 
 ## Limitações e fora de escopo
 

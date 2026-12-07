@@ -15,9 +15,9 @@ import (
 
 	"github.com/danielmalka/agendador-go/config"
 	"github.com/danielmalka/agendador-go/internal/scheduling"
-	"github.com/danielmalka/agendador-go/internal/scheduling/cron"
-	"github.com/danielmalka/agendador-go/internal/scheduling/exec"
-	"github.com/danielmalka/agendador-go/internal/scheduling/yaml"
+	"github.com/danielmalka/agendador-go/internal/scheduling/jobfile"
+	"github.com/danielmalka/agendador-go/internal/scheduling/process"
+	"github.com/danielmalka/agendador-go/internal/scheduling/trigger"
 )
 
 func main() {
@@ -60,9 +60,9 @@ func run(ctx, forceCtx context.Context, args []string, stdout, stderr io.Writer)
 	logger := slog.New(slog.NewTextHandler(stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	obs := newLogObserver(logger)
 	uc := scheduling.NewService(
-		yaml.NewLoader(cron.NewValidator()),
-		exec.NewRunner(exec.DefaultMaxOutput),
-		cron.NewScheduler(obs),
+		jobfile.NewLoader(trigger.NewValidator()),
+		process.NewRunner(process.DefaultMaxOutput),
+		trigger.NewScheduler(obs),
 		obs,
 	)
 	if err := uc.Start(ctx, cfg.JobsPath); err != nil {
