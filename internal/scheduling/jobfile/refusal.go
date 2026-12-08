@@ -46,7 +46,7 @@ func refuseReadOnly(path string, mode fs.FileMode) error {
 	if mode.Perm()&0o200 == 0 { // root could open it for writing despite this
 		return fmt.Errorf("%w: %s has mode %v", errReadOnlyFile, path, mode)
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY, 0) // read-only mount, immutable flag, no permission
+	f, err := os.OpenFile(path, os.O_WRONLY, 0) //nolint:gosec // G703: operator-configured path; probes read-only mount, immutable flag, no permission
 	if err != nil {
 		return fmt.Errorf("%w: %w", errReadOnlyFile, err)
 	}
@@ -55,7 +55,7 @@ func refuseReadOnly(path string, mode fs.FileMode) error {
 
 // refuseSymlink gives a link its own reason; readVersion also refuses to follow one.
 func refuseSymlink(path string) error {
-	if info, err := os.Lstat(path); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+	if info, err := os.Lstat(path); err == nil && info.Mode()&fs.ModeSymlink != 0 { //nolint:gosec // G703: path comes from the operator's -config flag, not from request input
 		return fmt.Errorf("%w: %s", errSymlink, path)
 	}
 	return nil

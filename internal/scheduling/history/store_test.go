@@ -294,7 +294,9 @@ func TestConcurrentObserveAndQueries(t *testing.T) {
 			job := fmt.Sprint("job", w)
 			for i := range 60 {
 				id := fmt.Sprint(job, "-", i)
-				observe(s, started(id, job, i), event(scheduling.EventJobSkipped, "", job, i), finished(id, job, id, i))
+				for _, e := range []scheduling.Event{started(id, job, i), event(scheduling.EventJobSkipped, "", job, i), finished(id, job, id, i)} {
+					s.Observe(ctx, e)
+				}
 				p, err := s.Runs(ctx, 10, "")
 				if err != nil {
 					t.Error(err)

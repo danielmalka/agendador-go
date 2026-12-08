@@ -2,7 +2,7 @@
 RACE := $(shell [ "$$(go env CGO_ENABLED)" = 1 ] && command -v gcc >/dev/null 2>&1 && echo -race)
 MIN_COVER := 80
 
-.PHONY: build test test/integration cover vet run
+.PHONY: build test test/integration cover vet lint run
 
 build:
 	go build -o bin/scheduler ./cmd/scheduler
@@ -19,6 +19,9 @@ cover:
 
 vet:
 	go vet -tags integration ./...
+
+lint:
+	golangci-lint run ./...
 
 run:
 	go run ./cmd/scheduler -config configs/jobs.yml

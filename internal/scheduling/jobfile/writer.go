@@ -62,7 +62,7 @@ func OpenWriter(l *Loader, path string) (*Writer, error) {
 	if err := refuseReadOnly(path, base.mode); err != nil {
 		return nil, err
 	}
-	dir, err := os.Stat(filepath.Dir(path))
+	dir, err := os.Stat(filepath.Dir(path)) //nolint:gosec // G703: path comes from the operator's -config flag, not from request input
 	if err != nil {
 		return nil, fmt.Errorf("open job file directory: %w", err)
 	}
@@ -280,7 +280,7 @@ func (w *Writer) writeAside(data []byte, like version) (path string, err error) 
 	defer func() {
 		if err != nil {
 			_ = f.Close()
-			_ = os.Remove(f.Name())
+			_ = os.Remove(f.Name()) //nolint:gosec // G703: temp file we just created next to the operator-configured job file
 			err = fmt.Errorf("%w: %w", scheduling.ErrWriteFailed, err)
 		}
 	}()
@@ -342,7 +342,7 @@ func (s *stagedFile) Discard() {
 }
 
 func syncDirectory(dir string) error {
-	d, err := os.Open(dir)
+	d, err := os.Open(dir) //nolint:gosec // G304: dir is the operator-configured jobs directory, not request input
 	if err != nil {
 		return err
 	}

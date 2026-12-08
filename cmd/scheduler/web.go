@@ -38,11 +38,13 @@ func runWeb(ctx, forceCtx context.Context, cfg config.Config, stdout io.Writer) 
 		source, publishing = writer, []scheduling.Option{scheduling.WithPublisher(writer)}
 	}
 
-	listener, err := net.Listen("tcp4", net.JoinHostPort(loopback, strconv.Itoa(cfg.WebPort)))
+	var lc net.ListenConfig
+	// WithoutCancel: binding never depended on ctx, so a canceled ctx must not start failing it.
+	listener, err := lc.Listen(context.WithoutCancel(ctx), "tcp4", net.JoinHostPort(loopback, strconv.Itoa(cfg.WebPort)))
 	if err != nil {
 		return fmt.Errorf("web interface: %w", err)
 	}
-	defer listener.Close() // Serve closes it too; this covers a failed start
+	defer listener.Close() //nolint:errcheck // Serve closes it too; this covers a failed start; close error is irrelevant
 
 	out := newObservation(stdout, cfg.LogLevel)
 	uc := newService(source, out.observer, publishing...)

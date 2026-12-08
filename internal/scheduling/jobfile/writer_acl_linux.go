@@ -18,7 +18,7 @@ func refuseACL(f *os.File) error {
 	if err != nil {
 		return err
 	}
-	_, _, errno := syscall.Syscall6(syscall.SYS_FGETXATTR, f.Fd(), uintptr(unsafe.Pointer(name)), 0, 0, 0, 0)
+	_, _, errno := syscall.Syscall6(syscall.SYS_FGETXATTR, f.Fd(), uintptr(unsafe.Pointer(name)), 0, 0, 0, 0) //nolint:gosec // G103: unsafe.Pointer is required by the fgetxattr syscall
 	switch {
 	case errno == 0:
 		return fmt.Errorf("%w: %w: %s", scheduling.ErrUnsupportedEdit, errHasACL, f.Name())

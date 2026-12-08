@@ -202,7 +202,7 @@ func TestUncertainPublicationShutsDownWithAnError(t *testing.T) {
 		t.Fatalf("the caller must receive the answer before the shutdown: %v", err)
 	}
 	body, err := io.ReadAll(res.Body)
-	if err != nil || res.Body.Close() != nil || res.StatusCode != 503 || !strings.Contains(string(body), "commit_uncertain") {
+	if err != nil || res.Body.Close() != nil || res.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), "commit_uncertain") {
 		t.Fatalf("%d %s %v", res.StatusCode, body, err)
 	}
 	select {
@@ -297,7 +297,7 @@ func expectCreationOff(t *testing.T, path, reason string) {
 		t.Errorf("status = %s", got)
 	}
 	status, got := agent(t, port, http.MethodPost, "/jobs", `{"name":"n","schedule":"@daily","type":"command","command":"echo"}`)
-	if status != 503 || !strings.Contains(got, `"code":"config_not_writable"`) || strings.Contains(got, filepath.Dir(path)) {
+	if status != http.StatusServiceUnavailable || !strings.Contains(got, `"code":"config_not_writable"`) || strings.Contains(got, filepath.Dir(path)) {
 		t.Errorf("create = %d %s", status, got)
 	}
 	if status, got := agent(t, port, http.MethodPut, "/scheduler/pause", `{"paused":true}`); status != 200 {
