@@ -40,6 +40,11 @@ Instruções para quem altera este repositório. Comportamento para o usuário: 
 - Encerramento: `CloseAdmission` primeiro (espera um commit em andamento), depois `Stop` e o fechamento HTTP em paralelo no mesmo prazo. (origem: cartão 401, 2026-12-07, Malka)
 - Teste nunca usa a porta 8899: passe `-web-port 0` ou uma porta livre. (origem: cartão 401, 2026-12-07, Backend)
 
+## Decisões
+
+- Uso local na máquina do dono, sem senha nem login: não adicione autenticação, e o agendador não recusa nem avisa quando roda como `root`. O risco (qualquer usuário local cria jobs com os privilégios do serviço) fica documentado no README. (origem: cartão 401, 2026-12-07, Malka)
+- Arquivo de jobs que não pode ser substituído (somente leitura, montagem `:ro`, link simbólico, hard link, ACL, diretório gravável por outros) não impede a subida: só a criação fica desligada (`writable:false`, `503 config_not_writable`), com o motivo no log sem caminho. Com `-web-port 0`, nada muda. (origem: cartão 401, 2026-12-07, Malka)
+
 ## Comandos
 
 - `make test` (com `-race` quando há cgo e `gcc`), `make vet`, `make test/integration`, `make cover` (mínimo 80%), `make build`, `make run`. (origem: cartão 401, 2026-12-07, Malka)

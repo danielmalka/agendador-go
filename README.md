@@ -67,7 +67,7 @@ go run ./cmd/scheduler -config configs/jobs.yml
 | `-log-level` | `info` | `debug`, `info`, `warn` ou `error` (sem diferenciar maiúsculas). Outro valor: `usage: -log-level must be debug, info, warn or error`. |
 | `-web-port` | `8899` | Porta da [API local](#api-local) em `127.0.0.1`. `0` desliga: o agendador só lê o YAML e não guarda histórico. Fora de `0`-`65535`: `usage: -web-port must be between 0 (off) and 65535`. |
 
-Com a API ligada (o padrão), o arquivo de jobs precisa poder ser substituído pelo agendador (veja [Publicação](#publicação-no-arquivo-de-jobs)) e a porta precisa estar livre; senão ele encerra com erro antes de disparar qualquer job. Quem só quer o agendador, como antes, usa `-web-port 0`.
+Com a API ligada (o padrão), a porta precisa estar livre e nenhum outro agendador pode estar publicando no mesmo arquivo de jobs; senão ele encerra com erro antes de disparar qualquer job. Se o arquivo não pode ser substituído (veja [Publicação](#publicação-no-arquivo-de-jobs)), o agendador sobe assim mesmo, só com a criação de jobs desligada. Quem só quer o agendador, como antes, usa `-web-port 0`.
 
 Não há outras flags. O processo roda em primeiro plano até receber `SIGINT` ou `SIGTERM`.
 
@@ -76,7 +76,7 @@ Não há outras flags. O processo roda em primeiro plano até receber `SIGINT` o
 | Código | Quando |
 |---|---|
 | `0` | Shutdown por sinal em que todos os jobs em execução (e requisições da API) terminaram dentro do `-shutdown-timeout`; ou `-h`/`-help`, que imprime só o usage, sem a linha `error:`. |
-| `1` | Qualquer erro: flag inválida, YAML inválido, schedule inválido, `-shutdown-timeout` esgotado com jobs ou requisições ainda em andamento, ou segundo sinal; com a API ligada, também porta ocupada, arquivo de jobs que não pode ser substituído, falha do servidor HTTP e publicação incerta. A mensagem vai para o stderr com o prefixo `error:`. |
+| `1` | Qualquer erro: flag inválida, YAML inválido, schedule inválido, `-shutdown-timeout` esgotado com jobs ou requisições ainda em andamento, ou segundo sinal; com a API ligada, também porta ocupada, arquivo de jobs em uso por outro agendador, falha do servidor HTTP e publicação incerta. A mensagem vai para o stderr com o prefixo `error:`. |
 
 ## How To
 
@@ -348,7 +348,7 @@ Regras de toda requisição:
 | Operação (prefixo `/api/v1`) | Sucesso |
 |---|---|
 | `POST /jobs` | `201 {"name":"...","published":true}`; `200` com o mesmo corpo se um job equivalente já existe. Corpo: os campos do [YAML](#referência-do-yaml). |
-| `GET /scheduler` | `200 {"paused":false,"jobs":2,"writable":true}`. `writable` é o resultado do último uso do arquivo, não uma nova conferência. |
+| `GET /scheduler` | `200 {"paused":false,"jobs":2,"writable":true}`. `writable` é `false` quando a criação está desligada desde a subida; no mais, é o resultado do último uso do arquivo, não uma nova conferência. |
 | `PUT /scheduler/pause` | `{"paused":true}` pausa, `{"paused":false}` retoma; `200` com o mesmo corpo. |
 | `GET /runs` | Execuções, início mais recente primeiro, sem a saída: `id`, `job`, `state` (`running`, `finished`, `failed`, `panicked`), `started_at`, `ended_at`, `duration_ms`, `exit_code`, `error`. |
 | `GET /runs/{id}` | O mesmo, mais `stdout`, `stderr`, `stdout_truncated`, `stderr_truncated`. Em andamento, os campos finais são `null`. |
@@ -388,10 +388,10 @@ Todo erro tem `code`, `message` e `request_id` (que aparece no log nas falhas do
 | 410 | `cursor_expired` (recomece pela primeira página) |
 | 413 / 415 | `body_too_large` / `json_required` |
 | 422 | `invalid_job` |
-| 503 | `config_write_failed` (nada mudou), `commit_uncertain`, `stopping`, `request_timeout` |
+| 503 | `config_not_writable` (criação desligada desde a subida; o motivo está no log), `config_write_failed` (nada mudou), `commit_uncertain`, `stopping`, `request_timeout` |
 | 500 | `internal` |
 
-As mensagens são textos fixos: caminhos e trechos da entrada ficam só no log. No `error` de uma execução aparecem apenas o código de saída, o sinal, o timeout ou o cancelamento; o resto vira um aviso para olhar o log. Requisições que o servidor HTTP do Go recusa antes (cabeçalho acima de 16 KiB, `Host` ausente ou malformado) não seguem esse formato.
+As mensagens são textos fixos: caminhos e trechos da entrada ficam só no log. No `error` de uma execução aparecem apenas o código de saída, o sinal, o timeout ou o cancelamento; o resto vira um aviso para olhar o log. Algumas respostas do servidor HTTP do Go não seguem esse formato: a recusa antes da API (cabeçalho acima de 16 KiB, `Host` ausente ou malformado) e o redirect `307` do `ServeMux` para um caminho com `//` (corpo em HTML, ou vazio).
 
 ## Publicação no arquivo de jobs
 
@@ -400,7 +400,8 @@ Vale com a API ligada.
 - **Entrada:** um objeto JSON com os mesmos campos, tipos e padrões do YAML, com até 64 KiB. Campo desconhecido, repetido ou com outra caixa é erro. Nome, schedule, command, interpreter, workdir e chaves de `env` não aceitam caracteres de controle; o nome não começa nem termina com espaço; chave de `env` não pode ser vazia nem ter `=`; nenhum valor aceita byte nulo.
 - **Mesmo nome:** conteúdo equivalente (interpretador padrão omitido, lista ou mapa vazio) não grava de novo; conteúdo diferente é conflito. Um job nunca é sobrescrito.
 - **Arquivo:** o job novo entra no fim da lista `jobs`; os bytes que já estavam lá não são reescritos, então comentários e ordem ficam como estavam (um comentário de rodapé passa a ficar antes do job novo). Só é aceito um arquivo com um documento e a lista escrita um item por linha; lista entre colchetes, `---` extra ou `...` no fim são recusados (a leitura continua funcionando).
-- **Gravação:** arquivo temporário no mesmo diretório, `fsync`, `rename` e `fsync` do diretório, preservando dono, grupo e permissões. O arquivo precisa ser regular (não um link simbólico), sem hard link extra nem ACL POSIX, num diretório que outros usuários não possam escrever. Um arquivo `<jobs>.lock` ao lado impede dois processos de publicar no mesmo arquivo. Linux e macOS (no macOS, ACLs não são verificadas).
+- **Gravação:** arquivo temporário no mesmo diretório, `fsync`, `rename` e `fsync` do diretório, preservando dono, grupo e permissões. O arquivo precisa ser regular (não um link simbólico), gravável (com permissão de escrita para o dono e para o agendador, fora de montagem somente leitura), sem hard link extra nem ACL POSIX, num diretório onde o agendador crie arquivos e que outros usuários não possam escrever. Um arquivo `<jobs>.lock` ao lado impede dois processos de publicar no mesmo arquivo. Linux e macOS (no macOS, ACLs não são verificadas).
+- **Criação desligada:** se uma dessas condições falha na subida (ou o sistema não é Linux nem macOS), o agendador sobe com a API, o agendamento, o histórico e a pausa; `writable` fica `false`, criar um job responde `503 config_not_writable` sem tocar no arquivo, e o log da subida traz um aviso com o motivo, sem caminhos. Corrija e reinicie para voltar a criar.
 - **Edição manual:** se o arquivo mudou desde que o agendador subiu, a publicação é recusada e nada é sobrescrito; reinicie para reconciliar. Um editor que ignore a trava ainda pode gravar no instante entre a última conferência e o `rename`.
 - **Falha depois do `rename`:** o estado fica incerto; o serviço deixa de admitir execuções e de aceitar mudanças e pede o encerramento. Na próxima subida o arquivo é a verdade.
 
@@ -476,7 +477,7 @@ sudo systemctl enable --now agendador
 journalctl -u agendador -f
 ```
 
-Sem a API (`-web-port 0`), o arquivo pode continuar sendo do `root` e somente leitura para o usuário do serviço (`root:agendador`, `640`), que é a opção mais restrita.
+A opção mais restrita é o arquivo continuar sendo do `root`, somente leitura para o usuário do serviço (`root:agendador`, `640`): o agendador sobe com a [criação de jobs desligada](#publicação-no-arquivo-de-jobs), ou sem API nenhuma com `-web-port 0`.
 
 ### Docker
 
@@ -512,7 +513,7 @@ docker run --rm \
   agendador
 ```
 
-O exemplo roda **sem a API** (`-web-port 0`): o arquivo montado sozinho e somente leitura não pode ser substituído. Além disso, o `127.0.0.1` de dentro do contêiner pertence ao contêiner, então a API não seria alcançável do host por `-p`. Não abra a rede (nem proxy, túnel ou encaminhamento de porta) para contornar isso: quem alcança a API executa comandos. Para usar a API, rode o binário direto na máquina.
+O exemplo roda **sem a API** (`-web-port 0`): o `127.0.0.1` de dentro do contêiner pertence ao contêiner, então a API não seria alcançável do host por `-p` (e, com o arquivo montado somente leitura, não criaria jobs). Não abra a rede (nem proxy, túnel ou encaminhamento de porta) para contornar isso: quem alcança a API executa comandos. Para usar a API, rode o binário direto na máquina.
 
 Use `--init` (ou `tini`): sem um init, o agendador vira o PID 1 e não recolhe netos órfãos, que viram *zombies*. No Compose, o equivalente é `init: true` no serviço.
 
