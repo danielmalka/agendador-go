@@ -16,13 +16,14 @@ Agendador de tarefas em Go. Lê um arquivo YAML com a lista de jobs e executa ca
 5. [Referência do YAML](#referência-do-yaml)
 6. [Expressões de schedule](#expressões-de-schedule)
 7. [Comportamento em execução](#comportamento-em-execução)
-8. [Shutdown](#shutdown)
-9. [Logs](#logs)
-10. [Rodando como serviço](#rodando-como-serviço)
-11. [Segurança](#segurança)
-12. [Arquitetura](#arquitetura)
-13. [Desenvolvimento](#desenvolvimento)
-14. [Limitações e fora de escopo](#limitações-e-fora-de-escopo)
+8. [Publicação no arquivo de jobs](#publicação-no-arquivo-de-jobs)
+9. [Shutdown](#shutdown)
+10. [Logs](#logs)
+11. [Rodando como serviço](#rodando-como-serviço)
+12. [Segurança](#segurança)
+13. [Arquitetura](#arquitetura)
+14. [Desenvolvimento](#desenvolvimento)
+15. [Limitações e fora de escopo](#limitações-e-fora-de-escopo)
 
 ## Requisitos
 
@@ -315,18 +316,30 @@ O parser (`robfig/cron/v3`) aceita:
 
 Escreva sempre a expressão entre aspas no YAML (`"*/5 * * * *"`), pois `*` e `@` têm significado especial em YAML.
 
-**Timezone:** o agendador usa o timezone local do processo (`time.Local`, ou seja, o `TZ` do ambiente ou `/etc/localtime`). O parser da biblioteca também aceita um prefixo por expressão, como `CRON_TZ=America/Sao_Paulo 0 9 * * *` ou `TZ=UTC 0 9 * * *`; esse prefixo vem da biblioteca e não é exercitado pelos testes do projeto. Em container, o timezone padrão costuma ser UTC.
+**Timezone:** o agendador usa o timezone local do processo (`time.Local`, ou seja, o `TZ` do ambiente ou `/etc/localtime`). O parser da biblioteca também aceita um prefixo por expressão, como `CRON_TZ=America/Sao_Paulo 0 9 * * *` ou `TZ=UTC 0 9 * * *`; esse prefixo vem da biblioteca; sozinho, sem expressão depois, é erro de configuração. Em container, o timezone padrão costuma ser UTC.
 
 ## Comportamento em execução
 
 - **Overlap é pulado.** Se o job ainda está rodando no próximo trigger, o trigger é descartado e é logado em `WARN` (`job skipped: previous run still in progress`). Não há queue.
 - **Pausa (ainda sem acionamento externo).** O serviço sabe pausar e retomar (`SetPaused`), mas nenhuma flag, sinal ou API chama isso hoje: a interface web é que vai chamar. Pausado, os novos triggers são descartados sem log e não são repostos depois; as execuções já iniciadas terminam e os horários seguem os mesmos (um `@every` não é recontado). A pausa não sobrevive ao reinício: o agendador sempre sobe ativo.
+- **Publicação de job (ainda sem acionamento externo).** O serviço sabe acrescentar um job ao YAML e ao cron sem reiniciar (`Publish`), mas nenhuma flag ou API chama isso hoje; o binário continua só lendo o arquivo. Veja [Publicação no arquivo de jobs](#publicação-no-arquivo-de-jobs).
 - **Timeout.** Ao estourar `timeout`, o process group inteiro recebe `SIGKILL`. O job é logado como falha com `error="job interrupted: context deadline exceeded"` e `exit_code=-1`.
 - **Exit code.** Código diferente de zero é uma falha (`job failed`, log level `ERROR`). `exit_code=-1` indica que o processo foi morto por sinal ou nunca iniciou (por exemplo, executável inexistente ou `workdir` inválido; o motivo vai no campo `error`).
 - **Captura de output.** Stdout e stderr são capturados separadamente, **64 KiB cada**. Acima disso mantêm-se os primeiros 64 KiB e o resto é descartado em silêncio (o processo filho não trava por pipe cheio). Depois, o log aplica um corte adicional de 4 KiB (veja [Logs](#logs)).
 - **Ambiente.** O processo herda o ambiente do agendador; `env` do job soma ou sobrescreve variáveis.
 - **Sem shell.** Pipes (`|`), redirecionamentos (`>`), `&&`, `$VAR`, `~` e curingas (`*`) **não** são interpretados: viram argumentos literais. Caso precise explicitamente de shell, veja o exemplo com `sh -c` na seção [How To](#7-usar-recursos-de-shell-como-pipes-e-redirecionamentos).
 - **Panic.** Um panic dentro da execução de um job é recuperado e logado em `ERROR` (`job panicked`); o agendador e os demais jobs continuam.
+
+## Publicação no arquivo de jobs
+
+Vale para quando a publicação estiver ligada (interface web, ainda não disponível).
+
+- **Entrada:** um objeto JSON com os mesmos campos, tipos e padrões do YAML, com até 64 KiB. Campo desconhecido, repetido ou com outra caixa é erro. Nome, schedule, command, interpreter, workdir e chaves de `env` não aceitam caracteres de controle; o nome não começa nem termina com espaço; chave de `env` não pode ser vazia nem ter `=`; nenhum valor aceita byte nulo.
+- **Mesmo nome:** conteúdo equivalente (interpretador padrão omitido, lista ou mapa vazio) não grava de novo; conteúdo diferente é conflito. Um job nunca é sobrescrito.
+- **Arquivo:** o job novo entra no fim da lista `jobs`; os bytes que já estavam lá não são reescritos, então comentários e ordem ficam como estavam (um comentário de rodapé passa a ficar antes do job novo). Só é aceito um arquivo com um documento e a lista escrita um item por linha; lista entre colchetes, `---` extra ou `...` no fim são recusados (a leitura continua funcionando).
+- **Gravação:** arquivo temporário no mesmo diretório, `fsync`, `rename` e `fsync` do diretório, preservando dono, grupo e permissões. O arquivo precisa ser regular (não um link simbólico), sem hard link extra nem ACL POSIX, num diretório que outros usuários não possam escrever. Um arquivo `<jobs>.lock` ao lado impede dois processos de publicar no mesmo arquivo. Linux e macOS (no macOS, ACLs não são verificadas).
+- **Edição manual:** se o arquivo mudou desde que o agendador subiu, a publicação é recusada e nada é sobrescrito; reinicie para reconciliar. Um editor que ignore a trava ainda pode gravar no instante entre a última conferência e o `rename`.
+- **Falha depois do `rename`:** o estado fica incerto; o serviço deixa de admitir execuções e de aceitar mudanças e pede o encerramento. Na próxima subida o arquivo é a verdade.
 
 ## Shutdown
 
@@ -437,7 +450,7 @@ O `docker stop` envia `SIGTERM` ao PID 1 e espera 10 s por padrão; para usar um
 cmd/scheduler                     composition root: sinais, logger, injeção das dependências e saída de eventos/erros
 config                            carregamento e validação das flags/configurações da CLI
 internal/scheduling               domínio: entidades (Job, Result, Event), erros sentinela, ports e service (UseCase)
-internal/scheduling/jobfile       driven adapter YAML da port JobLoader
+internal/scheduling/jobfile       driven adapter YAML das ports JobLoader e JobPublisher
 internal/scheduling/process       driven adapter os/exec da port Runner
 internal/scheduling/trigger       driven adapter robfig/cron das ports Scheduler e ScheduleValidator
 internal/scheduling/mock          test doubles das ports do domínio
@@ -446,7 +459,8 @@ integration_suite                 testes de integração por fluxo de negócio (
 
 Ports (`internal/scheduling/scheduling.go`):
 
-- `UseCase`: `Start(ctx, configPath)`, `Stop(ctx)`, `SetPaused(ctx, paused)`, `State(ctx)`
+- `UseCase`: `Start(ctx, configPath)`, `Stop(ctx)`, `SetPaused(ctx, paused)`, `State(ctx)`, `Publish(ctx, j)`, `Degraded()`
+- `JobPublisher`: `Verify(ctx)`, `Stage(ctx, j)`, que devolve um `StagedJob` (`Commit()`, `Discard()`)
 - `JobLoader`: `Load(ctx, path) ([]Job, error)`
 - `ScheduleValidator`: `Validate(ctx, s) error`
 - `Runner`: `Run(ctx, j) (Result, error)`
@@ -461,7 +475,7 @@ Quem decide se um trigger vira execução é o service (estado ativo/pausado/enc
 
 1. Em `internal/scheduling/scheduling.go`, adicione a constante `JobType` e aceite-a em `Job.Validate()`.
 2. Em `Job.Argv()` (mesmo arquivo), devolva o executável e os argumentos desse tipo.
-3. Se o tipo precisar de campo novo no YAML, acrescente-o em `jobDTO` e em `toJob` (`internal/scheduling/jobfile/loader.go`) e em `scheduling.Job`.
+3. Se o tipo precisar de campo novo no YAML, acrescente-o em `jobDTO` e em `toJob` (`internal/scheduling/jobfile/loader.go`), em `encodeItem` (`jobfile/writer.go`), em `scheduling.Job` e em `Equivalent`, `ValidateNew` e `clone` (`internal/scheduling/definition.go`).
 4. Acrescente testes em `internal/scheduling/job_test.go` e `internal/scheduling/jobfile/loader_test.go`, documente o tipo neste README e atualize `configs/jobs.example.yml`.
 
 O runner (`internal/scheduling/process`) não precisa mudar enquanto o novo tipo se resumir a "um executável com argumentos".

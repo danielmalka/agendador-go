@@ -10,3 +10,5 @@ coverage.out
 *.test
 configs/jobs.yml
 .worktrees/
+*.yml.lock
+.*.yml.tmp-*

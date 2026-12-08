@@ -17,6 +17,14 @@ Instruções para quem altera este repositório. Comportamento para o usuário: 
 - Entrada nova se instala no cron que já existe (`Scheduler.Prepare`, depois o `install`). Nunca recrie o cron: isso deslocaria os `@every`. (origem: cartão 401, 2026-12-07, Malka)
 - `scheduling.Event` leva o `Job` inteiro, com `Env`: o que guardar ou servir eventos copia só os campos de que precisa. (origem: cartão 401, 2026-12-07, Malka)
 
+## Publicação no YAML
+
+- Um só gravador: `jobfile.Writer`, chamado pelo service, uma mudança por vez. Ninguém mais escreve o arquivo de jobs. (origem: cartão 401, 2026-12-07, Malka)
+- Ordem: conferir o arquivo, preparar o cron e o temporário, e só então `rename` e `install` com a admissão travada. Falha antes do `rename` não muda nada; depois dele, o serviço fica degradado e encerra. (origem: cartão 401, 2026-12-07, Malka)
+- Nunca sobrescrever um job nem uma versão editada à mão; sem observador de arquivo. (origem: cartão 401, 2026-12-07, Malka)
+- Não re-renderize a árvore YAML do arquivo existente nem serialize o job por struct: o yaml.v3 desloca comentários e corrompe textos com várias linhas. Anexe o item montado por `encodeItem`. (origem: cartão 401, 2026-12-07, Backend)
+- Definição vinda de fora passa por `Loader.DecodeDefinition` ou, no mínimo, por `Job.ValidateNew`: quem cria um job executa comandos como o serviço. (origem: cartão 401, 2026-12-07, Cinza)
+
 ## Comandos
 
 - `make test` (com `-race` quando há cgo e `gcc`), `make vet`, `make test/integration`, `make cover` (mínimo 80%), `make build`, `make run`. (origem: cartão 401, 2026-12-07, Malka)
