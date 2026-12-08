@@ -23,14 +23,20 @@ const loopback = "127.0.0.1"
 var errDegraded = errors.New("a publication ended uncertain: check the job file and restart")
 
 // runWeb runs the scheduler and the web interface in one process. The job file is taken for publishing
-// and the port is opened before the first job can fire.
+// and the port is opened before the first job can fire. A file that cannot be replaced does not stop the
+// program: everything works except creating jobs (card 401, decided by Malka on 2026-12-07).
 func runWeb(ctx, forceCtx context.Context, cfg config.Config, stdout io.Writer) (err error) {
 	loader := jobfile.NewLoader(trigger.NewValidator())
-	writer, err := jobfile.OpenWriter(loader, cfg.JobsPath)
-	if err != nil {
-		return fmt.Errorf("the web interface needs a job file it can replace (-web-port 0 runs without it): %w", err)
+	var source scheduling.JobLoader = loader
+	var publishing []scheduling.Option
+	writer, refusal := jobfile.OpenWriter(loader, cfg.JobsPath)
+	if errors.Is(refusal, jobfile.ErrLocked) {
+		return refusal
 	}
-	defer func() { err = errors.Join(err, writer.Close()) }()
+	if refusal == nil {
+		defer func() { err = errors.Join(err, writer.Close()) }()
+		source, publishing = writer, []scheduling.Option{scheduling.WithPublisher(writer)}
+	}
 
 	listener, err := net.Listen("tcp4", net.JoinHostPort(loopback, strconv.Itoa(cfg.WebPort)))
 	if err != nil {
@@ -39,9 +45,13 @@ func runWeb(ctx, forceCtx context.Context, cfg config.Config, stdout io.Writer) 
 	defer listener.Close() // Serve closes it too; this covers a failed start
 
 	out := newObservation(stdout, cfg.LogLevel)
-	uc := newService(writer, out.observer, scheduling.WithPublisher(writer))
+	uc := newService(source, out.observer, publishing...)
 	if err := uc.Start(ctx, cfg.JobsPath); err != nil {
 		return err
+	}
+	if refusal != nil {
+		// The log is served by the API, so the reason carries no path.
+		out.logger.Warn("job creation is off: the job file cannot be replaced", "reason", jobfile.PublicReason(refusal))
 	}
 	web := server.New(server.Config{
 		Host: listener.Addr().String(), Scheduler: uc, Jobs: loader, Runs: out.runs, Log: out.log, Logger: out.logger,

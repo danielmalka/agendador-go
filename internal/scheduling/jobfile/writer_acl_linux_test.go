@@ -37,6 +37,8 @@ func TestFileWithACLIsNotReplaced(t *testing.T) {
 			_ = w.Close()
 		}
 		t.Fatalf("err = %v", err)
+	} else if reason := PublicReason(err); reason != "the job file has a POSIX ACL" {
+		t.Fatalf("reason = %q", reason)
 	}
 }
 

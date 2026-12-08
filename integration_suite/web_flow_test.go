@@ -80,11 +80,17 @@ func freeAddress(t *testing.T) string {
 // launch starts the program over a job file; address "" turns the web interface off.
 func launch(t *testing.T, bin, jobs, address string, args ...string) *program {
 	t.Helper()
+	return launchAt(t, bin, writeConfig(t, jobs), address, args...)
+}
+
+// launchAt is launch over a job file the test has already arranged.
+func launchAt(t *testing.T, bin, config, address string, args ...string) *program {
+	t.Helper()
 	port := "0"
 	if address != "" {
 		_, port, _ = net.SplitHostPort(address)
 	}
-	p := &program{t: t, config: writeConfig(t, jobs), address: address, exited: make(chan error, 1)}
+	p := &program{t: t, config: config, address: address, exited: make(chan error, 1)}
 	p.cmd = exec.Command(bin, append([]string{"-config", p.config, "-web-port", port}, args...)...)
 	p.cmd.Stdout, p.cmd.Stderr = &p.stdout, &p.stderr
 	if err := p.cmd.Start(); err != nil {

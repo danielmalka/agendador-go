@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/danielmalka/agendador-go/internal/scheduling"
+	"github.com/danielmalka/agendador-go/internal/scheduling/mock"
 )
 
 func (a api) post(t *testing.T, body string) answer {
@@ -138,5 +139,20 @@ func TestClosedChangesNeverReachTheService(t *testing.T) {
 	}
 	if got := a.status(t); got != `{"paused":false,"jobs":1,"writable":true}` {
 		t.Fatalf("reads must keep working: %s", got)
+	}
+}
+
+// A service started over a file it cannot replace has no publisher.
+func TestCreationTurnedOffIsRefusedWithItsOwnCode(t *testing.T) {
+	a := newAPI(t)
+	cfg := a.cfg
+	cfg.Scheduler = scheduling.NewService(&mock.Loader{}, &mock.Runner{}, &mock.Scheduler{}, nil)
+	readOnly := api{Server: New(cfg)}
+	expectProblem(t, "create", readOnly.post(t, validJob), 503, "config_not_writable")
+	if got := readOnly.status(t); got != `{"paused":false,"jobs":0,"writable":false}` {
+		t.Fatalf("status = %s", got)
+	}
+	if got := readOnly.do(t, request(http.MethodPut, "/api/v1/scheduler/pause", `{"paused":true}`)); got.status != 200 {
+		t.Fatalf("pause: %d %s", got.status, got.raw)
 	}
 }

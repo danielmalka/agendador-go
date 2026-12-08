@@ -37,6 +37,7 @@ var (
 	problemConfigChanged      = problem{409, "config_changed", "O arquivo de jobs mudou fora do serviço: reinicie para reconciliar"}
 	problemUnsupportedEdit    = problem{409, "unsupported_edit", "O arquivo de jobs não pode ser alterado com segurança"}
 	problemWriteFailed        = problem{503, "config_write_failed", "O arquivo de jobs não foi gravado; nada mudou"}
+	problemNotWritable        = problem{503, "config_not_writable", "A criação de jobs está desligada: o arquivo de jobs não pode ser substituído (o motivo está no log da subida)"}
 	problemCommitUncertain    = problem{503, "commit_uncertain", "A gravação ficou incerta e o serviço está encerrando: confira depois de reiniciar"}
 	problemStopping           = problem{503, "stopping", "O serviço está encerrando"}
 	problemRequestTimeout     = problem{503, "request_timeout", "A requisição foi cancelada antes de concluir; nada mudou"}
@@ -71,6 +72,7 @@ func problemFor(err error) problem {
 		{scheduling.ErrConfigChanged, problemConfigChanged},
 		{scheduling.ErrUnsupportedEdit, problemUnsupportedEdit},
 		{scheduling.ErrWriteFailed, problemWriteFailed},
+		{scheduling.ErrReadOnly, problemNotWritable},
 		{context.Canceled, problemRequestTimeout},
 		{context.DeadlineExceeded, problemRequestTimeout},
 		{history.ErrInvalidCursor, problemInvalidCursor},

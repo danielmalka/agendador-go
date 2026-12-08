@@ -123,18 +123,18 @@ func TestWebModeServesUntilTheSignal(t *testing.T) {
 func TestWebStartupFailuresHappenBeforeAnyJob(t *testing.T) {
 	busy := loopbackListener(t)
 	busyPort := strconv.Itoa(busy.Addr().(*net.TCPAddr).Port)
-	link := filepath.Join(t.TempDir(), "jobs.yml")
-	if err := os.Symlink(jobsFile(t, tickJob), link); err != nil {
-		t.Fatal(err)
-	}
 	free := freePort(t)
 	for name, c := range map[string]struct{ config, port, want string }{
 		"busy port":       {jobsFile(t, tickJob), busyPort, "web interface: listen tcp4"},
-		"not replaceable": {link, free, "-web-port 0"},
+		"missing file":    {filepath.Join(t.TempDir(), "none.yml"), free, "load config: open config"},
+		"held by another": {held(t), free, "another scheduler is publishing"},
 		"invalid file":    {jobsFile(t, "jobs:\n  - {name: a, schedule: nope, type: command, command: echo}\n"), free, `job "a"`},
 	} {
 		var stdout lockedBuffer
-		err := run(context.Background(), context.Background(), []string{"-config", c.config, "-web-port", c.port}, &stdout, io.Discard)
+		// A start that wrongly succeeds ends at the deadline and fails here instead of hanging.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := run(ctx, context.Background(), []string{"-config", c.config, "-web-port", c.port}, &stdout, io.Discard)
+		cancel()
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -238,5 +238,128 @@ func TestSignalClosesAdmissionBeforeTheShutdownStarts(t *testing.T) {
 	}
 	if order.stateAtStop != scheduling.StateStopping {
 		t.Fatalf("state when Stop started = %s", order.stateAtStop)
+	}
+}
+
+// held returns a job file whose lock another writer keeps for the length of the test.
+func held(t *testing.T) string {
+	t.Helper()
+	path := jobsFile(t, tickJob)
+	w, err := jobfile.OpenWriter(jobfile.NewLoader(trigger.NewValidator()), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	return path
+}
+
+// agent calls a running program as a local client; it returns the status and the body.
+func agent(t *testing.T, port, method, path, body string) (int, string) {
+	t.Helper()
+	address := "http://127.0.0.1:" + port
+	r, err := http.NewRequest(method, address+"/api/v1"+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Origin", address)
+	r.Header.Set("X-Local-Request", "1")
+	r.Header.Set("Content-Type", "application/json")
+	res, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	out, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.StatusCode, string(out)
+}
+
+// expectCreationOff runs the program over path and checks that only creating jobs is turned off.
+func expectCreationOff(t *testing.T, path, reason string) {
+	t.Helper()
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := freePort(t)
+	ctx, signal := context.WithCancel(context.Background())
+	defer signal() // also when a check below ends the test early
+	var stdout lockedBuffer
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, context.Background(), []string{"-config", path, "-web-port", port}, &stdout, io.Discard)
+	}()
+	waitFor(t, func() bool { return strings.Contains(stdout.String(), "web interface listening") })
+
+	if _, got := agent(t, port, http.MethodGet, "/scheduler", ""); got != `{"paused":false,"jobs":1,"writable":false}` {
+		t.Errorf("status = %s", got)
+	}
+	status, got := agent(t, port, http.MethodPost, "/jobs", `{"name":"n","schedule":"@daily","type":"command","command":"echo"}`)
+	if status != 503 || !strings.Contains(got, `"code":"config_not_writable"`) || strings.Contains(got, filepath.Dir(path)) {
+		t.Errorf("create = %d %s", status, got)
+	}
+	if status, got := agent(t, port, http.MethodPut, "/scheduler/pause", `{"paused":true}`); status != 200 {
+		t.Errorf("pause = %d %s", status, got)
+	}
+	_, log := agent(t, port, http.MethodGet, "/logs?limit=100", "")
+	if !strings.Contains(log, "job creation is off") || !strings.Contains(log, reason) || strings.Contains(log, filepath.Dir(path)) {
+		t.Errorf("served log = %s, want the reason %q and no path", log, reason)
+	}
+	if !strings.Contains(stdout.String(), "level=WARN") || !strings.Contains(stdout.String(), reason) {
+		t.Errorf("stdout = %s", stdout.String())
+	}
+
+	signal()
+	if err := <-done; err != nil {
+		t.Errorf("shutdown: %v", err)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, before) {
+		t.Errorf("the job file changed: %s %v", after, err)
+	}
+}
+
+func TestWebStartsWithCreationOffWhenTheFileCannotBeReplaced(t *testing.T) {
+	for name, c := range map[string]struct {
+		arrange func(t *testing.T) string
+		reason  string
+	}{
+		"read-only file": {func(t *testing.T) string {
+			path := jobsFile(t, tickJob)
+			if err := os.Chmod(path, 0o400); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		}, "the job file is read-only"},
+		"symlink": {func(t *testing.T) string {
+			link := filepath.Join(t.TempDir(), "jobs.yml")
+			if err := os.Symlink(jobsFile(t, tickJob), link); err != nil {
+				t.Fatal(err)
+			}
+			return link
+		}, "the job file is a symbolic link"},
+		"hard link": {func(t *testing.T) string {
+			path := jobsFile(t, tickJob)
+			if err := os.Link(path, path+".other"); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		}, "more than one hard link"},
+		"shared directory": {func(t *testing.T) string {
+			path := jobsFile(t, tickJob)
+			if err := os.Chmod(filepath.Dir(path), 0o777); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		}, "writable by any user"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := c.arrange(t)
+			expectCreationOff(t, path, c.reason)
+			if _, err := os.Stat(path + ".lock"); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a refused file got a lock: %v", err)
+			}
+		})
 	}
 }
