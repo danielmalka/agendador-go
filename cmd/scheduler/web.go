@@ -59,17 +59,20 @@ func runWeb(ctx, forceCtx context.Context, cfg config.Config, stdout io.Writer) 
 	return serve(ctx, forceCtx, uc, web, listener, out.logger, cfg.ShutdownTimeout)
 }
 
-// serve answers on l until the first signal, a fatal HTTP error or an uncertain publication. It then
-// closes admission and shuts the scheduler and the web interface down together, under one deadline that
-// a second signal (forceCtx) cuts short.
+// serve answers on l until the first signal, a shutdown asked through the API, a fatal HTTP error or an
+// uncertain publication. It then closes admission and shuts the scheduler and the web interface down
+// together, under one deadline that a second signal (forceCtx) cuts short.
 func serve(ctx, forceCtx context.Context, uc scheduling.UseCase, web *server.Server, l net.Listener, logger *slog.Logger, timeout time.Duration) error {
 	served := make(chan error, 1)
 	go func() { served <- web.Serve(l) }()
 	logger.Info("web interface listening", "url", "http://"+l.Addr().String())
 
 	var err error
+	byAPI := false
 	select {
 	case <-ctx.Done():
+	case <-web.ShutdownRequested():
+		byAPI = ctx.Err() == nil // a signal that is already here stays the first order, not the second
 	case <-uc.Degraded():
 	case failure := <-served:
 		err = fmt.Errorf("web interface failed: %w", failure)
@@ -79,6 +82,10 @@ func serve(ctx, forceCtx context.Context, uc scheduling.UseCase, web *server.Ser
 	logger.Info("shutting down")
 	stopCtx, cancel := context.WithTimeout(forceCtx, timeout)
 	defer cancel()
+	if byAPI {
+		// The request took the place of the first signal, so the first one to arrive now cuts the wait.
+		defer context.AfterFunc(ctx, cancel)()
+	}
 	stopped := make(chan error, 1)
 	go func() { stopped <- uc.Stop(stopCtx) }()
 	err = errors.Join(err, web.Shutdown(stopCtx), <-stopped)
