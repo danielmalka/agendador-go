@@ -147,8 +147,24 @@ textarea { resize: vertical; }
   border: 1px solid var(--warn);
   border-radius: 6px;
 }
+.confirm.danger { border-color: var(--bad); }
 .confirm h3 { margin-top: 0; }
 .confirm p { margin: 0.3rem 0 0; }
+
+button.danger {
+  background: transparent;
+  color: var(--bad);
+  border-color: currentColor;
+}
+
+.final {
+  margin-top: 0.9rem;
+  padding: 0.8rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+}
+.final p { margin: 0; }
 
 .table-wrap { overflow-x: auto; margin-top: 0.6rem; }
 table { border-collapse: collapse; width: 100%; min-width: 34rem; }

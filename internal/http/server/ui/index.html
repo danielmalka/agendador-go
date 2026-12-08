@@ -34,7 +34,9 @@
       <p id="status-problem" class="problem" role="alert" hidden></p>
       <div class="actions">
         <button id="pause-button" type="button">Pausar</button>
+        <button id="shutdown-button" type="button" class="danger">Desligar</button>
       </div>
+      <p id="shutdown-problem" class="problem" role="alert" hidden></p>
       <div id="pause-confirm" class="confirm" role="group" aria-labelledby="pause-confirm-title" aria-describedby="pause-confirm-note" hidden>
         <h3 id="pause-confirm-title">Pausar o serviço?</h3>
         <p id="pause-confirm-note">A pausa vale só até o serviço reiniciar: ao subir de novo, ele volta ativo. As execuções já iniciadas terminam.</p>
@@ -42,6 +44,17 @@
           <button id="pause-confirm-yes" type="button">Confirmar pausa</button>
           <button id="pause-confirm-no" type="button">Cancelar</button>
         </div>
+      </div>
+      <div id="shutdown-confirm" class="confirm danger" role="group" aria-labelledby="shutdown-confirm-title" aria-describedby="shutdown-confirm-note" hidden>
+        <h3 id="shutdown-confirm-title">Desligar o serviço?</h3>
+        <p id="shutdown-confirm-note">O serviço e esta tela vão sair do ar. As execuções em andamento terminam dentro do prazo de encerramento e, para voltar, é preciso iniciar o processo de novo.</p>
+        <div class="actions">
+          <button id="shutdown-confirm-yes" type="button">Confirmar desligamento</button>
+          <button id="shutdown-confirm-no" type="button">Cancelar</button>
+        </div>
+      </div>
+      <div id="shutdown-final" class="final" role="status" hidden>
+        <p>O serviço está desligando. Esta tela não vai mais atualizar; para voltar, inicie o processo de novo.</p>
       </div>
     </div>
 

@@ -23,11 +23,15 @@ export const FIELDS = [
 export const state = {
   view: 'home',
   runId: null,
+  runInvalid: false,
   status: null,
   stopping: false,
+  shutdown: false,
   busy: false,
   formBusy: false,
   pauseOpen: false,
+  shutdownOpen: false,
+  pollTimer: null,
   runs: { items: [], next: null, paged: false },
   logs: { items: [], next: null, dropped: false, paged: false },
 };

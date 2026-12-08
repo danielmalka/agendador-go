@@ -405,19 +405,21 @@ As mensagens são textos fixos: caminhos e trechos da entrada ficam só no log. 
 
 Com a API ligada, abra `http://127.0.0.1:8899/` no navegador da mesma máquina. A tela vem embutida no binário (`internal/http/server/ui`, `go:embed`): não há build de frontend, dependência de CDN nem arquivo para instalar. Ela usa o mesmo `/api/v1` de um agente local (veja [API local](#api-local)), então não existe um segundo caminho para o YAML.
 
-A tela fica atrás do mesmo guard da API: `Host` exato, `Content-Security-Policy` com `default-src 'self'`, `nosniff` e `private, no-store`. Não há script nem estilo inline; os assets são `/app.js`, `/styles.css` e `/favicon.svg`.
+A tela fica atrás do mesmo guard da API: `Host` exato, `Content-Security-Policy` com `default-src 'self'`, `nosniff` e `private, no-store`. Não há script nem estilo inline; os assets são `/app.js`, `/core.js`, `/views.js`, `/styles.css` e `/favicon.svg`.
 
 | Tela | O que mostra |
 |---|---|
-| **Início** (`#/`) | Estado (ativo, pausado ou encerrando), número de jobs, criação ligada/desligada e o botão de pausar/retomar. A pausa pede confirmação e avisa que vale só até o serviço reiniciar. O formulário de novo job usa os mesmos campos do YAML (`name`, `schedule`, `type`, `command`, `args`, `env`, `timeout`, `workdir`, `interpreter`). |
+| **Início** (`#/`) | Estado (ativo, pausado ou encerrando), número de jobs, criação ligada/desligada, o botão de pausar/retomar e o botão Desligar. A pausa pede confirmação e avisa que vale só até o serviço reiniciar. O formulário de novo job usa os mesmos campos do YAML (`name`, `schedule`, `type`, `command`, `args`, `env`, `timeout`, `workdir`, `interpreter`). |
 | **Execuções** (`#/execucoes`) | As execuções sem a saída; cada linha abre o detalhe com `stdout`, `stderr`, truncamento, exit code, duração e motivo. Uma execução em andamento aparece como tal e se completa sozinha. |
 | **Log do serviço** (`#/log`) | Os registros do log, com o aviso quando os mais antigos saíram do anel. |
 
 Detalhes de uso:
 
 - **Confirmação:** o formulário só mostra sucesso depois da resposta da API, nunca antes. Erro de validação aparece junto do campo (`field`), e `409 name_conflict` e `200` de job equivalente têm mensagens próprias.
-- **Criação desligada:** com `writable:false` (arquivo que não pode ser substituído), o formulário fica desabilitado com o motivo; pausar e consultar continuam.
-- **Estado `encerrando`:** a API não tem um campo para ele; a tela o mostra quando uma mutação responde `503 stopping`.
+- **Criação desligada:** com `writable:false` (arquivo que não pode ser substituído), o formulário fica desabilitado com o motivo; pausar, desligar e consultar continuam.
+- **Desligar:** o botão pede confirmação, no mesmo padrão da pausa, e faz o mesmo que o primeiro `SIGINT`/`SIGTERM`, por `POST /api/v1/shutdown`: o serviço e a tela saem do ar, as execuções em andamento terminam dentro do `-shutdown-timeout` e, para voltar, é preciso iniciar o processo de novo. Depois do `202` (ou de um `503 stopping`) a tela entra num estado final e não consulta mais a API.
+- **Estado `encerrando`:** a API não tem um campo para ele; a tela o mostra quando uma mutação ou o desligar responde `503 stopping`.
+- **Hash inválido:** um endereço como `#/execucoes/%ZZ` abre a mensagem de execução desconhecida, com o caminho de volta, sem quebrar a navegação.
 - **Leitura e polling:** cada tela visível consulta no máximo uma vez a cada 2 s, e só com a aba visível. Nada é alterado por `GET`.
 - **Escape:** nome de job e saída passam por `textContent`; HTML e `<script>` aparecem como texto.
 - **Histórico:** as listas paginam por cursor. Um cursor expirado (`410`) e uma execução que saiu do histórico (`404`) mostram uma mensagem e a opção de recomeçar.
