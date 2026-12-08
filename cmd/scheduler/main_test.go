@@ -29,7 +29,7 @@ func TestRunWithValidConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errOut bytes.Buffer
-	if err := run(cancelled(), context.Background(), []string{"-config", cfg}, &out, &errOut); err != nil {
+	if err := run(cancelled(), context.Background(), []string{"-web-port", "0", "-config", cfg}, &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "job registered") || !strings.Contains(out.String(), "shutting down") {
@@ -42,14 +42,14 @@ func TestRunInvalidConfig(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte("jobs:\n  - {name: a, schedule: nope, type: command, command: echo}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := run(cancelled(), context.Background(), []string{"-config", cfg}, &bytes.Buffer{}, &bytes.Buffer{})
+	err := run(cancelled(), context.Background(), []string{"-web-port", "0", "-config", cfg}, &bytes.Buffer{}, &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), `job "a"`) {
 		t.Fatalf("err = %v", err)
 	}
 }
 
 func TestRunMissingConfig(t *testing.T) {
-	if err := run(cancelled(), context.Background(), []string{"-config", filepath.Join(t.TempDir(), "x.yml")}, &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
+	if err := run(cancelled(), context.Background(), []string{"-web-port", "0", "-config", filepath.Join(t.TempDir(), "x.yml")}, &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
 		t.Fatal("want error")
 	}
 }
@@ -133,5 +133,15 @@ func TestLogObserverFormatsLevelsAndTruncates(t *testing.T) {
 	got := truncateForLog(strings.Repeat("é", maxLoggedOutput))
 	if !utf8.ValidString(got) || !strings.HasSuffix(got, truncatedMark) {
 		t.Fatalf("invalid truncation: %q", got)
+	}
+}
+
+func TestLogObserverReportsDegradation(t *testing.T) {
+	var logs bytes.Buffer
+	newLogObserver(slog.New(slog.NewTextHandler(&logs, nil))).Observe(context.Background(), scheduling.Event{
+		Kind: scheduling.EventSchedulerDegraded, Job: scheduling.Job{Name: "a"}, Err: scheduling.ErrCommitUncertain,
+	})
+	if got := logs.String(); !strings.Contains(got, "level=ERROR") || !strings.Contains(got, "scheduler degraded") || !strings.Contains(got, "job=a") {
+		t.Fatalf("log = %s", got)
 	}
 }

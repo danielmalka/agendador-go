@@ -58,14 +58,17 @@ func run(ctx, forceCtx context.Context, args []string, stdout, stderr io.Writer)
 		return err
 	}
 
-	out := newObservation(stdout, cfg.LogLevel)
-	logger := out.logger
-	uc := scheduling.NewService(
-		jobfile.NewLoader(trigger.NewValidator()),
-		process.NewRunner(process.DefaultMaxOutput),
-		trigger.NewScheduler(out.observer),
-		out.observer,
-	)
+	if cfg.WebPort != 0 {
+		return runWeb(ctx, forceCtx, cfg, stdout)
+	}
+	return runHeadless(ctx, forceCtx, cfg, stdout)
+}
+
+// runHeadless runs the scheduler alone (-web-port 0): the job file is only read and no history is kept.
+func runHeadless(ctx, forceCtx context.Context, cfg config.Config, stdout io.Writer) error {
+	logger := slog.New(slog.NewTextHandler(stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	obs := newLogObserver(logger)
+	uc := newService(jobfile.NewLoader(trigger.NewValidator()), obs)
 	if err := uc.Start(ctx, cfg.JobsPath); err != nil {
 		return err
 	}
@@ -77,8 +80,12 @@ func run(ctx, forceCtx context.Context, args []string, stdout, stderr io.Writer)
 	return uc.Stop(stopCtx)
 }
 
-// observation is where events and log lines go: the log on stdout, and an in-memory history of both
-// for the web screen to read (card 401, slice 4).
+func newService(loader scheduling.JobLoader, obs scheduling.Observer, opts ...scheduling.Option) scheduling.UseCase {
+	return scheduling.NewService(loader, process.NewRunner(process.DefaultMaxOutput), trigger.NewScheduler(obs), obs, opts...)
+}
+
+// observation is where events and log lines go with the web interface on: the log on stdout, and an
+// in-memory history of both for the API to serve.
 type observation struct {
 	logger   *slog.Logger
 	observer scheduling.Observer
@@ -117,6 +124,8 @@ func newLogObserver(logger *slog.Logger) scheduling.Observer {
 			logger.Warn("job skipped: previous run still in progress", "job", e.Job.Name)
 		case scheduling.EventJobPanicked:
 			logger.Error("job panicked", "job", e.Job.Name, "panic", e.Err)
+		case scheduling.EventSchedulerDegraded:
+			logger.Error("scheduler degraded: the job file may have changed without the schedule", "job", e.Job.Name, "error", e.Err)
 		}
 	})
 }

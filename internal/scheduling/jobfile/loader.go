@@ -98,7 +98,7 @@ func (l *Loader) DecodeDefinition(ctx context.Context, data []byte) (scheduling.
 	}
 	var dto jobDTO
 	if err := json.Unmarshal(data, &dto, json.RejectUnknownMembers(true)); err != nil {
-		return scheduling.Job{}, fmt.Errorf("%w: %w", scheduling.ErrInvalidJob, err)
+		return scheduling.Job{}, fmt.Errorf("%w: %w: %w", scheduling.ErrInvalidJob, scheduling.ErrMalformedJob, err)
 	}
 	j, err := l.toJob(ctx, dto)
 	if err != nil {
@@ -124,7 +124,7 @@ func (l *Loader) toJob(ctx context.Context, dto jobDTO) (scheduling.Job, error) 
 	if dto.Timeout != "" {
 		d, err := time.ParseDuration(dto.Timeout)
 		if err != nil {
-			return scheduling.Job{}, fmt.Errorf("invalid timeout: %w", err)
+			return scheduling.Job{}, scheduling.InField("timeout", fmt.Errorf("invalid timeout: %w", err))
 		}
 		j.Timeout = d
 	}
@@ -132,7 +132,7 @@ func (l *Loader) toJob(ctx context.Context, dto jobDTO) (scheduling.Job, error) 
 		return scheduling.Job{}, err
 	}
 	if err := l.validateSchedule.Validate(ctx, j.Schedule); err != nil {
-		return scheduling.Job{}, fmt.Errorf("invalid schedule %q: %w", j.Schedule, err)
+		return scheduling.Job{}, scheduling.InField("schedule", fmt.Errorf("invalid schedule %q: %w", j.Schedule, err))
 	}
 	return j, nil
 }

@@ -367,31 +367,65 @@ func TestAccessMetadataIsPreserved(t *testing.T) {
 }
 
 func TestOpenWriterRefusesWhatItCannotReplaceSafely(t *testing.T) {
-	for name, arrange := range map[string]func(t *testing.T, path string) string{
-		"missing file": func(_ *testing.T, p string) string { return p + ".none" },
-		"directory":    func(_ *testing.T, p string) string { return filepath.Dir(p) },
-		"symlink":      func(t *testing.T, p string) string { must(t, os.Symlink(p, p+".link")); return p + ".link" },
-		"hard link":    func(t *testing.T, p string) string { must(t, os.Link(p, p+".other")); return p },
-		"world writable directory": func(t *testing.T, p string) string {
+	for name, c := range map[string]struct {
+		arrange func(t *testing.T, path string) string
+		reason  string
+	}{
+		"missing file":   {func(_ *testing.T, p string) string { return p + ".none" }, "cannot be opened for replacing (no such file or directory)"},
+		"directory":      {func(_ *testing.T, p string) string { return filepath.Dir(p) }, "is not a regular file"},
+		"symlink":        {func(t *testing.T, p string) string { must(t, os.Symlink(p, p+".link")); return p + ".link" }, "is a symbolic link"},
+		"hard link":      {func(t *testing.T, p string) string { must(t, os.Link(p, p+".other")); return p }, "more than one hard link"},
+		"read-only mode": {func(t *testing.T, p string) string { must(t, os.Chmod(p, 0o444)); return p }, "is read-only"},
+		"world writable directory": {func(t *testing.T, p string) string {
 			must(t, os.Chmod(filepath.Dir(p), 0o777))
 			return p
-		},
-		"lock is a symlink": func(t *testing.T, p string) string { must(t, os.Symlink(p, p+".lock")); return p },
+		}, "writable by any user"},
+		"directory not writable": {func(t *testing.T, p string) string {
+			if os.Geteuid() == 0 {
+				t.Skip("root ignores permissions")
+			}
+			must(t, os.Chmod(filepath.Dir(p), 0o500))
+			t.Cleanup(func() { _ = os.Chmod(filepath.Dir(p), 0o700) })
+			return p
+		}, "lock file cannot be created next to the job file (permission denied)"},
+		"lock is a symlink": {func(t *testing.T, p string) string { must(t, os.Symlink(p, p+".lock")); return p }, "lock file cannot be created"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			path := arrange(t, writeYAML(t, seed))
-			if w, err := OpenWriter(NewLoader(trigger.NewValidator()), path); err == nil {
+			path := c.arrange(t, writeYAML(t, seed))
+			w, err := OpenWriter(NewLoader(trigger.NewValidator()), path)
+			if err == nil {
 				_ = w.Close()
 				t.Fatal("opened")
+			}
+			if errors.Is(err, ErrLocked) {
+				t.Fatalf("not a lock held by someone else: %v", err)
+			}
+			if reason := PublicReason(err); !strings.Contains(reason, c.reason) || strings.Contains(reason, filepath.Dir(path)) {
+				t.Fatalf("reason = %q, want %q (err %v)", reason, c.reason, err)
 			}
 		})
 	}
 }
 
+// Each half of the check matters alone: root opens a file without write bits, and a read-only mount
+// keeps the bits of a file nobody can open for writing.
+func TestReadOnlyIsAskedOfTheModeAndOfTheOpen(t *testing.T) {
+	path := writeYAML(t, seed)
+	if err := refuseReadOnly(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := refuseReadOnly(path, 0o400); !errors.Is(err, errReadOnlyFile) {
+		t.Fatalf("mode without write bit: %v", err)
+	}
+	if err := refuseReadOnly(path+".gone", 0o600); !errors.Is(err, errReadOnlyFile) {
+		t.Fatalf("cannot be opened: %v", err)
+	}
+}
+
 func TestOnlyOneWriterAtATime(t *testing.T) {
 	w, path := newWriter(t, seed)
-	if _, err := OpenWriter(NewLoader(trigger.NewValidator()), path); err == nil {
-		t.Fatal("a second writer opened")
+	if _, err := OpenWriter(NewLoader(trigger.NewValidator()), path); !errors.Is(err, ErrLocked) {
+		t.Fatalf("a second writer: %v", err)
 	}
 	must(t, w.Close())
 	second, err := OpenWriter(NewLoader(trigger.NewValidator()), path)

@@ -1,6 +1,7 @@
 package scheduling
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -9,6 +10,28 @@ import (
 	"unicode/utf8"
 )
 
+// FieldError names the field of a definition that an error is about, without changing its message.
+type FieldError struct {
+	Field string // as written in the job file
+	Err   error
+}
+
+func (e *FieldError) Error() string { return e.Err.Error() }
+
+// Unwrap exposes the cause to errors.Is.
+func (e *FieldError) Unwrap() error { return e.Err }
+
+// InField marks err as being about field.
+func InField(field string, err error) error { return &FieldError{Field: field, Err: err} }
+
+// FieldOf returns the job field err is about, or "" when it is not about one.
+func FieldOf(err error) string {
+	if fe, ok := errors.AsType[*FieldError](err); ok {
+		return fe.Field
+	}
+	return ""
+}
+
 // ValidateNew is Validate plus what a definition coming from outside the job file must also satisfy.
 // It does not check the schedule syntax. Every error wraps ErrInvalidJob.
 func (j Job) ValidateNew() error {
@@ -16,29 +39,44 @@ func (j Job) ValidateNew() error {
 		return fmt.Errorf("%w: %w", ErrInvalidJob, err)
 	}
 	if strings.TrimSpace(j.Name) != j.Name {
-		return fmt.Errorf("%w: name %q starts or ends with a space", ErrInvalidJob, j.Name)
+		return InField("name", fmt.Errorf("%w: name %q starts or ends with a space", ErrInvalidJob, j.Name))
 	}
-	oneLine := map[string]string{
-		"name": j.Name, "schedule": string(j.Schedule), "command": j.Command, "interpreter": j.Interpreter, "workdir": j.WorkDir,
+	if err := j.validateOneLineFields(); err != nil {
+		return err
 	}
-	for key := range j.Env {
-		if key == "" || strings.Contains(key, "=") {
-			return fmt.Errorf("%w: env key %q must be non-empty and have no '='", ErrInvalidJob, key)
-		}
-		oneLine[fmt.Sprintf("env key %q", key)] = key
-	}
-	for field, value := range oneLine {
-		if !utf8.ValidString(value) || strings.ContainsFunc(value, breaksLine) {
-			return fmt.Errorf("%w: %s must be valid UTF-8 without control characters", ErrInvalidJob, field)
+	for _, a := range j.Args {
+		if !storable(a) {
+			return InField("args", fmt.Errorf("%w: args must be valid UTF-8 without NUL bytes", ErrInvalidJob))
 		}
 	}
-	for _, value := range slices.AppendSeq(slices.Clone(j.Args), maps.Values(j.Env)) {
-		if !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
-			return fmt.Errorf("%w: args and env values must be valid UTF-8 without NUL bytes", ErrInvalidJob)
+	for v := range maps.Values(j.Env) {
+		if !storable(v) {
+			return InField("env", fmt.Errorf("%w: env values must be valid UTF-8 without NUL bytes", ErrInvalidJob))
 		}
 	}
 	return nil
 }
+
+func (j Job) validateOneLineFields() error {
+	for _, f := range []struct{ field, value string }{
+		{"name", j.Name}, {"schedule", string(j.Schedule)}, {"command", j.Command},
+		{"interpreter", j.Interpreter}, {"workdir", j.WorkDir},
+	} {
+		if !oneLine(f.value) {
+			return InField(f.field, fmt.Errorf("%w: %s must be valid UTF-8 without control characters", ErrInvalidJob, f.field))
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(j.Env)) {
+		if key == "" || strings.Contains(key, "=") || !oneLine(key) {
+			return InField("env", fmt.Errorf("%w: env key %q must be non-empty valid UTF-8 without '=' or control characters", ErrInvalidJob, key))
+		}
+	}
+	return nil
+}
+
+func oneLine(v string) bool { return utf8.ValidString(v) && !strings.ContainsFunc(v, breaksLine) }
+
+func storable(v string) bool { return utf8.ValidString(v) && !strings.ContainsRune(v, 0) }
 
 func breaksLine(r rune) bool {
 	return unicode.IsControl(r) || r == ' ' || r == ' '

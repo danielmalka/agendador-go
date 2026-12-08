@@ -3,6 +3,7 @@
 package jobfile
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,11 +15,14 @@ import (
 func lockFile(path string) (io.Closer, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("open lock file: %w", err)
+		return nil, fmt.Errorf("%w: %w", errNoLockFile, err)
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
-		return nil, fmt.Errorf("lock %s (is another scheduler publishing to this job file?): %w", path, err)
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("%w: %s", ErrLocked, path)
+		}
+		return nil, fmt.Errorf("%w: lock %s: %w", errNoLockFile, path, err)
 	}
 	return f, nil
 }
@@ -37,10 +41,10 @@ func readVersion(path string) (version, error) {
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || !info.Mode().IsRegular() {
-		return version{}, fmt.Errorf("%s is not a regular file (%v)", path, info.Mode())
+		return version{}, fmt.Errorf("%w: %s (%v)", errNotRegular, path, info.Mode())
 	}
 	if stat.Nlink > 1 {
-		return version{}, fmt.Errorf("%w: %s has %d hard links", scheduling.ErrUnsupportedEdit, path, stat.Nlink)
+		return version{}, fmt.Errorf("%w: %w: %s has %d", scheduling.ErrUnsupportedEdit, errHardLinked, path, stat.Nlink)
 	}
 	if err := refuseACL(f); err != nil {
 		return version{}, err

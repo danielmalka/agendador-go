@@ -2,7 +2,7 @@
 
 Agendador de tarefas em Go. Lê um arquivo YAML com a lista de jobs e executa cada um conforme sua expressão cron: scripts Python, CLIs ou qualquer executável com argumentos de linha de comando.
 
-- Um único binário, sem banco de dados e sem servidor HTTP.
+- Um único binário, sem banco de dados. Por padrão ele também abre uma [API local](#api-local) em `127.0.0.1:8899` para criar jobs, pausar e consultar execuções; `-web-port 0` desliga. A tela web ainda não existe.
 - Os comandos são executados diretamente via `os/exec`, **nunca por um shell**.
 - Cada job roda em seu próprio *process group* (Unix), então um timeout ou um shutdown mata também os processos filhos e netos.
 - Se uma execução ainda está em andamento quando chega o próximo trigger do mesmo job, o novo trigger é pulado.
@@ -16,14 +16,15 @@ Agendador de tarefas em Go. Lê um arquivo YAML com a lista de jobs e executa ca
 5. [Referência do YAML](#referência-do-yaml)
 6. [Expressões de schedule](#expressões-de-schedule)
 7. [Comportamento em execução](#comportamento-em-execução)
-8. [Publicação no arquivo de jobs](#publicação-no-arquivo-de-jobs)
-9. [Shutdown](#shutdown)
-10. [Logs](#logs)
-11. [Rodando como serviço](#rodando-como-serviço)
-12. [Segurança](#segurança)
-13. [Arquitetura](#arquitetura)
-14. [Desenvolvimento](#desenvolvimento)
-15. [Limitações e fora de escopo](#limitações-e-fora-de-escopo)
+8. [API local](#api-local)
+9. [Publicação no arquivo de jobs](#publicação-no-arquivo-de-jobs)
+10. [Shutdown](#shutdown)
+11. [Logs](#logs)
+12. [Rodando como serviço](#rodando-como-serviço)
+13. [Segurança](#segurança)
+14. [Arquitetura](#arquitetura)
+15. [Desenvolvimento](#desenvolvimento)
+16. [Limitações e fora de escopo](#limitações-e-fora-de-escopo)
 
 ## Requisitos
 
@@ -56,7 +57,7 @@ go run ./cmd/scheduler -config configs/jobs.yml
 ## Uso
 
 ```sh
-./bin/scheduler -config configs/jobs.yml -shutdown-timeout 30s -log-level info
+./bin/scheduler -config configs/jobs.yml -shutdown-timeout 30s -log-level info -web-port 8899
 ```
 
 | Flag | Padrão | Validação |
@@ -64,6 +65,9 @@ go run ./cmd/scheduler -config configs/jobs.yml
 | `-config` | `configs/jobs.yml` | Caminho do YAML de jobs. Arquivo inexistente ou inválido encerra com erro. |
 | `-shutdown-timeout` | `30s` | Duração Go (`30s`, `2m`...). Precisa ser maior que zero; caso contrário: `usage: -shutdown-timeout must be greater than zero`. |
 | `-log-level` | `info` | `debug`, `info`, `warn` ou `error` (sem diferenciar maiúsculas). Outro valor: `usage: -log-level must be debug, info, warn or error`. |
+| `-web-port` | `8899` | Porta da [API local](#api-local) em `127.0.0.1`. `0` desliga: o agendador só lê o YAML e não guarda histórico. Fora de `0`-`65535`: `usage: -web-port must be between 0 (off) and 65535`. |
+
+Com a API ligada (o padrão), a porta precisa estar livre e nenhum outro agendador pode estar publicando no mesmo arquivo de jobs; senão ele encerra com erro antes de disparar qualquer job. Se o arquivo não pode ser substituído (veja [Publicação](#publicação-no-arquivo-de-jobs)), o agendador sobe assim mesmo, só com a criação de jobs desligada. Quem só quer o agendador, como antes, usa `-web-port 0`.
 
 Não há outras flags. O processo roda em primeiro plano até receber `SIGINT` ou `SIGTERM`.
 
@@ -71,8 +75,8 @@ Não há outras flags. O processo roda em primeiro plano até receber `SIGINT` o
 
 | Código | Quando |
 |---|---|
-| `0` | Shutdown por sinal em que todos os jobs em execução terminaram dentro do `-shutdown-timeout`; ou `-h`/`-help`, que imprime só o usage, sem a linha `error:`. |
-| `1` | Qualquer erro: flag inválida, YAML inválido, schedule inválido, `-shutdown-timeout` esgotado com jobs ainda rodando, ou segundo sinal. A mensagem vai para o stderr com o prefixo `error:`. |
+| `0` | Shutdown por sinal em que todos os jobs em execução (e requisições da API) terminaram dentro do `-shutdown-timeout`; ou `-h`/`-help`, que imprime só o usage, sem a linha `error:`. |
+| `1` | Qualquer erro: flag inválida, YAML inválido, schedule inválido, `-shutdown-timeout` esgotado com jobs ou requisições ainda em andamento, ou segundo sinal; com a API ligada, também porta ocupada, arquivo de jobs em uso por outro agendador, falha do servidor HTTP e publicação incerta. A mensagem vai para o stderr com o prefixo `error:`. |
 
 ## How To
 
@@ -321,9 +325,9 @@ Escreva sempre a expressão entre aspas no YAML (`"*/5 * * * *"`), pois `*` e `@
 ## Comportamento em execução
 
 - **Overlap é pulado.** Se o job ainda está rodando no próximo trigger, o trigger é descartado e é logado em `WARN` (`job skipped: previous run still in progress`). Não há queue.
-- **Pausa (ainda sem acionamento externo).** O serviço sabe pausar e retomar (`SetPaused`), mas nenhuma flag, sinal ou API chama isso hoje: a interface web é que vai chamar. Pausado, os novos triggers são descartados sem log e não são repostos depois; as execuções já iniciadas terminam e os horários seguem os mesmos (um `@every` não é recontado). A pausa não sobrevive ao reinício: o agendador sempre sobe ativo.
-- **Publicação de job (ainda sem acionamento externo).** O serviço sabe acrescentar um job ao YAML e ao cron sem reiniciar (`Publish`), mas nenhuma flag ou API chama isso hoje; o binário continua só lendo o arquivo. Veja [Publicação no arquivo de jobs](#publicação-no-arquivo-de-jobs).
-- **Histórico em memória (ainda sem consulta externa).** O agendador guarda as execuções em andamento e as 100 últimas concluídas (pela ordem de término), com estado, horários em UTC, duração, exit code, motivo da falha e até 64 KiB de cada saída, mesmo no log level `info`; também guarda os 1.000 últimos registros do próprio log, a partir do level configurado, com até 12 KiB cada. Nada vai para o disco e um reinício recomeça vazio. Não há flag nem API para consultar isso hoje: a interface web é que vai ler. A saída guardada é a que o job imprimir, inclusive segredos; o `env` do job não é guardado.
+- **Pausa.** Pela [API local](#api-local). Pausado, os novos triggers são descartados sem log e não são repostos depois; as execuções já iniciadas terminam e os horários seguem os mesmos (um `@every` não é recontado). A pausa não sobrevive ao reinício: o agendador sempre sobe ativo.
+- **Criação de job.** Pela API local, sem reiniciar: o job vai para o fim do YAML e entra no cron. Veja [Publicação no arquivo de jobs](#publicação-no-arquivo-de-jobs).
+- **Histórico em memória** (só com a API ligada). O agendador guarda as execuções em andamento e as 100 últimas concluídas (pela ordem de término), com estado, horários em UTC, duração, exit code, motivo da falha e até 64 KiB de cada saída, mesmo no log level `info`; também guarda os 1.000 últimos registros do próprio log, a partir do level configurado, com até 12 KiB cada. Nada vai para o disco e um reinício recomeça vazio. A saída guardada é a que o job imprimir, inclusive segredos; o `env` do job não é guardado.
 - **Timeout.** Ao estourar `timeout`, o process group inteiro recebe `SIGKILL`. O job é logado como falha com `error="job interrupted: context deadline exceeded"` e `exit_code=-1`.
 - **Exit code.** Código diferente de zero é uma falha (`job failed`, log level `ERROR`). `exit_code=-1` indica que o processo foi morto por sinal ou nunca iniciou (por exemplo, executável inexistente ou `workdir` inválido; o motivo vai no campo `error`).
 - **Captura de output.** Stdout e stderr são capturados separadamente, **64 KiB cada**. Acima disso mantêm-se os primeiros 64 KiB, o resto é descartado (o processo filho não trava por pipe cheio) e o resultado registra que aquele fluxo foi truncado; o log não avisa esse corte. Depois, o log aplica um corte adicional de 4 KiB (veja [Logs](#logs)).
@@ -331,24 +335,87 @@ Escreva sempre a expressão entre aspas no YAML (`"*/5 * * * *"`), pois `*` e `@
 - **Sem shell.** Pipes (`|`), redirecionamentos (`>`), `&&`, `$VAR`, `~` e curingas (`*`) **não** são interpretados: viram argumentos literais. Caso precise explicitamente de shell, veja o exemplo com `sh -c` na seção [How To](#7-usar-recursos-de-shell-como-pipes-e-redirecionamentos).
 - **Panic.** Um panic dentro da execução de um job é recuperado e logado em `ERROR` (`job panicked`); o agendador e os demais jobs continuam.
 
+## API local
+
+A mesma API serve a tela (que ainda não existe) e um agente rodando na mesma máquina. Ela escuta **somente** em `127.0.0.1`, sem login: quem consegue abrir a porta cria jobs e, portanto, executa comandos com o usuário do agendador (veja [Segurança](#segurança)).
+
+Regras de toda requisição:
+
+- O cabeçalho `Host` tem que ser exatamente `127.0.0.1:<porta>`. `localhost`, outro nome ou outro IP recebem `403 invalid_host`; cabeçalhos de proxy são ignorados. Não use a porta `80` (o navegador omite a porta no `Host`).
+- Toda alteração (`POST`, `PUT`) exige `Content-Type: application/json`, `X-Local-Request: 1` e `Origin: http://127.0.0.1:<porta>`, inclusive de um agente. O corpo vai até 64 KiB.
+- Não há CORS. `GET` nunca altera nada.
+
+| Operação (prefixo `/api/v1`) | Sucesso |
+|---|---|
+| `POST /jobs` | `201 {"name":"...","published":true}`; `200` com o mesmo corpo se um job equivalente já existe. Corpo: os campos do [YAML](#referência-do-yaml). |
+| `GET /scheduler` | `200 {"paused":false,"jobs":2,"writable":true}`. `writable` é `false` quando a criação está desligada desde a subida; no mais, é o resultado do último uso do arquivo, não uma nova conferência. |
+| `PUT /scheduler/pause` | `{"paused":true}` pausa, `{"paused":false}` retoma; `200` com o mesmo corpo. |
+| `GET /runs` | Execuções, início mais recente primeiro, sem a saída: `id`, `job`, `state` (`running`, `finished`, `failed`, `panicked`), `started_at`, `ended_at`, `duration_ms`, `exit_code`, `error`. |
+| `GET /runs/{id}` | O mesmo, mais `stdout`, `stderr`, `stdout_truncated`, `stderr_truncated`. Em andamento, os campos finais são `null`. |
+| `GET /logs` | Log do serviço, mais recente primeiro: `id`, `time`, `level`, `message`, `attributes`, `truncated`; `dropped` avisa que registros antigos já saíram. |
+
+As listas aceitam `?limit=` (padrão 50, máximo 100) e `?before=<next>`; `next` é `null` na última página.
+
+Exemplos (agente local):
+
+```sh
+BASE=http://127.0.0.1:8899
+change() { curl -sS -H "Origin: $BASE" -H 'X-Local-Request: 1' -H 'Content-Type: application/json' "$@"; }
+
+change -d '{"name":"lembrete","schedule":"@hourly","type":"command","command":"echo","args":["ok"]}' $BASE/api/v1/jobs
+change -X PUT -d '{"paused":true}'  $BASE/api/v1/scheduler/pause
+change -X PUT -d '{"paused":false}' $BASE/api/v1/scheduler/pause
+curl -sS $BASE/api/v1/scheduler
+curl -sS "$BASE/api/v1/runs?limit=10"
+curl -sS $BASE/api/v1/logs
+```
+
+Se a resposta de uma criação se perder, repita o mesmo pedido: ele responde `200` se o job já foi publicado.
+
+Todo erro tem `code`, `message` e `request_id` (que aparece no log nas falhas do serviço); `invalid_job` traz também `field`:
+
+```json
+{"code":"invalid_job","message":"Expressão de agendamento inválida","request_id":"...","field":"schedule"}
+```
+
+| Status | `code` |
+|---|---|
+| 400 | `invalid_json` (inclui campo desconhecido, repetido ou de outro tipo), `invalid_limit`, `invalid_cursor` |
+| 403 | `invalid_host`, `invalid_origin`, `missing_local_header` |
+| 404 | `not_found`, `run_not_found` (desconhecida ou já fora do histórico) |
+| 405 | `method_not_allowed` |
+| 409 | `name_conflict`, `config_changed`, `unsupported_edit` |
+| 410 | `cursor_expired` (recomece pela primeira página) |
+| 413 / 415 | `body_too_large` / `json_required` |
+| 422 | `invalid_job` |
+| 503 | `config_not_writable` (criação desligada desde a subida; o motivo está no log), `config_write_failed` (nada mudou), `commit_uncertain`, `stopping`, `request_timeout` |
+| 500 | `internal` |
+
+As mensagens são textos fixos: caminhos e trechos da entrada ficam só no log. No `error` de uma execução aparecem apenas o código de saída, o sinal, o timeout ou o cancelamento; o resto vira um aviso para olhar o log. Algumas respostas do servidor HTTP do Go não seguem esse formato: a recusa antes da API (cabeçalho acima de 16 KiB, `Host` ausente ou malformado) e o redirect `307` do `ServeMux` para um caminho com `//` (corpo em HTML, ou vazio).
+
 ## Publicação no arquivo de jobs
 
-Vale para quando a publicação estiver ligada (interface web, ainda não disponível).
+Vale com a API ligada.
 
 - **Entrada:** um objeto JSON com os mesmos campos, tipos e padrões do YAML, com até 64 KiB. Campo desconhecido, repetido ou com outra caixa é erro. Nome, schedule, command, interpreter, workdir e chaves de `env` não aceitam caracteres de controle; o nome não começa nem termina com espaço; chave de `env` não pode ser vazia nem ter `=`; nenhum valor aceita byte nulo.
 - **Mesmo nome:** conteúdo equivalente (interpretador padrão omitido, lista ou mapa vazio) não grava de novo; conteúdo diferente é conflito. Um job nunca é sobrescrito.
 - **Arquivo:** o job novo entra no fim da lista `jobs`; os bytes que já estavam lá não são reescritos, então comentários e ordem ficam como estavam (um comentário de rodapé passa a ficar antes do job novo). Só é aceito um arquivo com um documento e a lista escrita um item por linha; lista entre colchetes, `---` extra ou `...` no fim são recusados (a leitura continua funcionando).
-- **Gravação:** arquivo temporário no mesmo diretório, `fsync`, `rename` e `fsync` do diretório, preservando dono, grupo e permissões. O arquivo precisa ser regular (não um link simbólico), sem hard link extra nem ACL POSIX, num diretório que outros usuários não possam escrever. Um arquivo `<jobs>.lock` ao lado impede dois processos de publicar no mesmo arquivo. Linux e macOS (no macOS, ACLs não são verificadas).
+- **Gravação:** arquivo temporário no mesmo diretório, `fsync`, `rename` e `fsync` do diretório, preservando dono, grupo e permissões. O arquivo precisa ser regular (não um link simbólico), gravável (com permissão de escrita para o dono e para o agendador, fora de montagem somente leitura), sem hard link extra nem ACL POSIX, num diretório onde o agendador crie arquivos e que outros usuários não possam escrever. Um arquivo `<jobs>.lock` ao lado impede dois processos de publicar no mesmo arquivo. Linux e macOS (no macOS, ACLs não são verificadas).
+- **Criação desligada:** se uma dessas condições falha na subida (ou o sistema não é Linux nem macOS), o agendador sobe com a API, o agendamento, o histórico e a pausa; `writable` fica `false`, criar um job responde `503 config_not_writable` sem tocar no arquivo, e o log da subida traz um aviso com o motivo, sem caminhos. Corrija e reinicie para voltar a criar.
 - **Edição manual:** se o arquivo mudou desde que o agendador subiu, a publicação é recusada e nada é sobrescrito; reinicie para reconciliar. Um editor que ignore a trava ainda pode gravar no instante entre a última conferência e o `rename`.
 - **Falha depois do `rename`:** o estado fica incerto; o serviço deixa de admitir execuções e de aceitar mudanças e pede o encerramento. Na próxima subida o arquivo é a verdade.
 
 ## Shutdown
 
-1. **Primeiro sinal** (`SIGINT` ou `SIGTERM`): o agendador deixa de admitir execuções (de forma definitiva: não há como retomar), para de disparar novos jobs e espera os que estão rodando terminarem, por até `-shutdown-timeout`.
-2. **Se o prazo esgotar**: os jobs ainda ativos são mortos (`SIGKILL` no process group inteiro, filhos e netos incluídos) e o agendador sai com código `1`.
-3. **Segundo sinal**: aborta a espera na hora, mata os jobs em execução e sai com código `1`. Os jobs rodam em process groups próprios e não recebem o Ctrl+C do terminal; por isso o agendador os mata explicitamente em vez de deixar o processo morrer e orfanar os filhos.
+Encerrar o processo para o agendador e a API juntos.
 
-Se todos os jobs terminarem dentro do prazo, o exit code é `0`.
+1. **Primeiro sinal** (`SIGINT` ou `SIGTERM`): o agendador deixa de admitir execuções (de forma definitiva: não há como retomar), para de disparar novos jobs e espera os que estão rodando terminarem, por até `-shutdown-timeout`. Com a API ligada, no mesmo instante ela recusa alterações (`503 stopping`; uma gravação já em andamento termina antes), fecha a porta e espera, no mesmo prazo, as respostas em andamento.
+2. **Se o prazo esgotar**: os jobs ainda ativos são mortos (`SIGKILL` no process group inteiro, filhos e netos incluídos) e o agendador sai com código `1`.
+3. **Segundo sinal**: aborta a espera na hora, corta as conexões, mata os jobs em execução e sai com código `1`. Os jobs rodam em process groups próprios e não recebem o Ctrl+C do terminal; por isso o agendador os mata explicitamente em vez de deixar o processo morrer e orfanar os filhos.
+
+Se todos os jobs (e requisições) terminarem dentro do prazo, o exit code é `0`. Uma conexão aberta sem nenhuma requisição pode segurar o encerramento por alguns segundos.
+
+O agendador também se encerra sozinho, com código `1`, se o servidor HTTP falhar ou se uma publicação ficar incerta (`scheduler degraded` no log).
 
 ## Logs
 
@@ -365,9 +432,19 @@ Nas falhas, o stderr aparece no log `ERROR` e o stdout só no `DEBUG`. Em execu�
 
 Cada campo de output (`stdout`, `stderr`) é cortado em **4 KiB** nos logs, respeitando o limite de caractere UTF-8, e termina com `...(truncated)`.
 
+Com a API ligada aparecem também `web interface listening` (com a URL), `scheduler paused`, `scheduler resumed`, `web request failed` (`error`, com `request_id`) e `scheduler degraded` (`error`). A API devolve o log em [`GET /api/v1/logs`](#api-local); com `systemd`, o journal continua guardando o histórico completo.
+
 ## Rodando como serviço
 
 ### systemd
+
+Use um usuário dedicado, dono do arquivo de jobs e do diretório dele (a API grava ali um temporário e o `jobs.yml.lock`):
+
+```sh
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin agendador
+sudo install -d -o agendador -g agendador -m 750 /etc/agendador
+sudo install -o agendador -g agendador -m 640 configs/jobs.yml /etc/agendador/jobs.yml
+```
 
 `/etc/systemd/system/agendador.service`:
 
@@ -378,7 +455,7 @@ After=network.target
 
 [Service]
 User=agendador
-ExecStart=/opt/agendador/bin/scheduler -config /etc/agendador/jobs.yml -shutdown-timeout 30s
+ExecStart=/opt/agendador/bin/scheduler -config /etc/agendador/jobs.yml -shutdown-timeout 30s -web-port 8899
 WorkingDirectory=/opt/agendador
 KillSignal=SIGTERM
 # O padrão (control-group) manda SIGTERM a todo o cgroup, inclusive aos jobs (que rodam em process
@@ -399,6 +476,8 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now agendador
 journalctl -u agendador -f
 ```
+
+A opção mais restrita é o arquivo continuar sendo do `root`, somente leitura para o usuário do serviço (`root:agendador`, `640`): o agendador sobe com a [criação de jobs desligada](#publicação-no-arquivo-de-jobs), ou sem API nenhuma com `-web-port 0`.
 
 ### Docker
 
@@ -422,7 +501,7 @@ COPY scripts/ /app/scripts/
 WORKDIR /app
 USER agendador
 ENTRYPOINT ["scheduler"]
-CMD ["-config", "/etc/agendador/jobs.yml"]
+CMD ["-config", "/etc/agendador/jobs.yml", "-web-port", "0"]
 ```
 
 ```sh
@@ -434,13 +513,18 @@ docker run --rm \
   agendador
 ```
 
+O exemplo roda **sem a API** (`-web-port 0`): o `127.0.0.1` de dentro do contêiner pertence ao contêiner, então a API não seria alcançável do host por `-p` (e, com o arquivo montado somente leitura, não criaria jobs). Não abra a rede (nem proxy, túnel ou encaminhamento de porta) para contornar isso: quem alcança a API executa comandos. Para usar a API, rode o binário direto na máquina.
+
 Use `--init` (ou `tini`): sem um init, o agendador vira o PID 1 e não recolhe netos órfãos, que viram *zombies*. No Compose, o equivalente é `init: true` no serviço.
 
 O `docker stop` envia `SIGTERM` ao PID 1 e espera 10 s por padrão; para usar um `-shutdown-timeout` maior, passe `--stop-timeout` (ou `stop_grace_period` no Compose). Se a imagem não tiver dados de timezone (`tzdata`), o `TZ` pode não ter efeito.
 
 ## Segurança
 
-- **O YAML é confiável.** Quem pode editá-lo executa comandos arbitrários com as permissões do usuário que roda o agendador. Restrinja a escrita no arquivo (por exemplo, `chmod 640`, dono `root` ou o usuário do serviço) e no diretório dos scripts.
+- **O YAML é confiável.** Quem pode editá-lo executa comandos arbitrários com as permissões do usuário que roda o agendador. Restrinja a escrita no arquivo (por exemplo, `chmod 640`) e no diretório dele e dos scripts.
+- **A API local vem ligada e não tem login.** Qualquer processo ou usuário da máquina que alcance `127.0.0.1:8899` cria jobs, ou seja, executa comandos como o usuário do agendador, e lê saídas e log. Em máquina compartilhada, ou se o agendador roda como `root`, use `-web-port 0`.
+- Os jobs rodam com o mesmo usuário do agendador: com a API ligada, um job pode alterar o arquivo de jobs e chamar a API.
+- A API se protege de páginas web (Host exato contra DNS rebinding; `Origin` e `X-Local-Request` nas alterações; sem CORS), não de quem já roda código na máquina. Não a exponha por proxy, túnel ou compartilhamento de porta.
 - Rode o agendador com um usuário sem privilégios, nunca como root sem necessidade.
 - O ambiente do agendador é herdado pelos jobs; não deixe segredos que eles não precisam nesse ambiente.
 - Os logs podem conter trechos de stdout/stderr dos jobs (até 4 KiB por campo). Se um job imprime dados sensíveis, esses dados chegam ao log (stderr em falhas e, em `debug`, também o stdout).
@@ -449,6 +533,7 @@ O `docker stop` envia `SIGTERM` ao PID 1 e espera 10 s por padrão; para usar um
 
 ```
 cmd/scheduler                     composition root: sinais, logger, injeção das dependências e saída de eventos/erros
+internal/http/server              driver adapter HTTP: a API local /api/v1
 config                            carregamento e validação das flags/configurações da CLI
 internal/scheduling               domínio: entidades (Job, Result, Event), erros sentinela, ports e service (UseCase)
 internal/scheduling/jobfile       driven adapter YAML das ports JobLoader e JobPublisher
@@ -461,7 +546,7 @@ integration_suite                 testes de integração por fluxo de negócio (
 
 Ports (`internal/scheduling/scheduling.go`):
 
-- `UseCase`: `Start(ctx, configPath)`, `Stop(ctx)`, `SetPaused(ctx, paused)`, `State(ctx)`, `Publish(ctx, j)`, `Degraded()`
+- `UseCase`: `Start(ctx, configPath)`, `CloseAdmission()`, `Stop(ctx)`, `SetPaused(ctx, paused)`, `State(ctx)`, `Status(ctx)`, `Publish(ctx, j)`, `Degraded()`
 - `JobPublisher`: `Verify(ctx)`, `Stage(ctx, j)`, que devolve um `StagedJob` (`Commit()`, `Discard()`)
 - `JobLoader`: `Load(ctx, path) ([]Job, error)`
 - `ScheduleValidator`: `Validate(ctx, s) error`
@@ -469,7 +554,7 @@ Ports (`internal/scheduling/scheduling.go`):
 - `Scheduler`: `Prepare(ctx, j, fn)` (valida o horário e devolve a função que instala a entrada), `Start(ctx)`, `Stop(ctx)`
 - `Observer`: `Observe(ctx, e)`
 
-A direção das dependências é sempre dos adapters **para** o pacote de domínio `internal/scheduling`; o domínio não importa nenhum outro pacote do projeto nem frameworks/loggers. Só `cmd/scheduler` conhece os adapters concretos e leva `Event`/erros para o histórico, para os logs (`slog`) e para o código de saída. O loader recebe a validação de schedule por injeção (`ScheduleValidator`, implementada por `trigger.Validator`), mantendo-o independente da biblioteca de cron.
+A direção das dependências é sempre dos adapters **para** o pacote de domínio `internal/scheduling`; o domínio não importa nenhum outro pacote do projeto nem frameworks/loggers. A API recebe por interface o que usa (inclusive as consultas do histórico, cujos tipos ela importa). Só `cmd/scheduler` monta os adapters concretos e leva `Event`/erros para o histórico, para os logs (`slog`) e para o código de saída. O loader recebe a validação de schedule por injeção (`ScheduleValidator`, implementada por `trigger.Validator`), mantendo-o independente da biblioteca de cron.
 
 Quem decide se um trigger vira execução é o service (estado ativo/pausado/encerrando e uma execução por nome de job), não o adapter de cron. O contrato dos eventos está no comentário de `scheduling.Event`.
 
@@ -493,13 +578,14 @@ O runner (`internal/scheduling/process`) não precisa mudar enquanto o novo tipo
 | `make vet` | `go vet -tags integration ./...`. |
 | `make run` | `go run ./cmd/scheduler -config configs/jobs.yml`. |
 
-Os testes do executor (`internal/scheduling/process`) e da suíte de integração dependem de utilitários Unix (por exemplo, `sh`, `sleep`, `echo`) e dos recursos de process group; não rodam em Windows.
+A suíte de integração compila o binário e o executa em portas livres do loopback. Os testes do executor (`internal/scheduling/process`) e da suíte de integração dependem de utilitários Unix (por exemplo, `sh`, `sleep`, `echo`) e dos recursos de process group; não rodam em Windows.
 
 ## Limitações e fora de escopo
 
-- Sem hot reload: alterar o YAML exige reiniciar o agendador.
+- Sem hot reload: alterar o YAML à mão exige reiniciar o agendador (só os jobs criados pela API entram na hora).
+- A API não edita nem remove jobs, não dispara um job na hora, não tem login e só atende `127.0.0.1`. A tela web ainda não existe.
 - Sem retry automático de jobs que falharam.
-- Sem API HTTP e sem metrics.
+- Sem metrics.
 - Sem persistência: o histórico de execuções e de log fica só em memória, e triggers perdidos enquanto o agendador estava parado não são recuperados.
 - Sem queue: triggers que coincidem com uma execução em andamento são descartados.
 - Sem execução por shell; veja [Como usar `sh -c` no How To](#7-usar-recursos-de-shell-como-pipes-e-redirecionamentos) para o caso em que você a quer explicitamente.

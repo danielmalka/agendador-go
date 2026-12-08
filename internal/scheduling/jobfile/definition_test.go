@@ -61,3 +61,25 @@ func TestDecodeDefinitionRefuses(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeDefinitionTellsMalformedFromInvalid(t *testing.T) {
+	loader := NewLoader(trigger.NewValidator())
+	for body, want := range map[string]struct {
+		malformed bool
+		field     string
+	}{
+		`{`:                       {malformed: true},
+		`{"name":"a","extra":1}`:  {malformed: true},
+		`{"name":"a","name":"b"}`: {malformed: true},
+		`{"name":1}`:              {malformed: true},
+		`[]`:                      {malformed: true},
+		`{"name":"a","schedule":"nope","type":"command","command":"x"}`:                 {field: "schedule"},
+		`{"name":"a","schedule":"@daily","type":"command","command":"x","timeout":"y"}`: {field: "timeout"},
+		`{"schedule":"@daily","type":"command","command":"x"}`:                          {field: "name"},
+	} {
+		_, err := loader.DecodeDefinition(context.Background(), []byte(body))
+		if !errors.Is(err, scheduling.ErrInvalidJob) || errors.Is(err, scheduling.ErrMalformedJob) != want.malformed || scheduling.FieldOf(err) != want.field {
+			t.Errorf("%s: field %q, err %v", body, scheduling.FieldOf(err), err)
+		}
+	}
+}

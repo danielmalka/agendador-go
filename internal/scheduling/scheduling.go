@@ -57,6 +57,14 @@ const (
 	StateStopping State = "stopping"
 )
 
+// Status is what the service knows about itself without reading the disk.
+type Status struct {
+	State State
+	Jobs  int
+	// Writable reports that publishing is enabled and the last use of the job file worked.
+	Writable bool
+}
+
 // Job is a scheduled unit of work.
 type Job struct {
 	Name        string
@@ -74,15 +82,15 @@ type Job struct {
 func (j Job) Validate() error {
 	switch {
 	case j.Name == "":
-		return ErrEmptyName
+		return InField("name", ErrEmptyName)
 	case j.Schedule == "":
-		return ErrEmptySchedule
+		return InField("schedule", ErrEmptySchedule)
 	case j.Command == "":
-		return ErrEmptyCommand
+		return InField("command", ErrEmptyCommand)
 	case j.Type != TypePython && j.Type != TypeCommand:
-		return fmt.Errorf("%w %q (want %q or %q)", ErrInvalidJobType, j.Type, TypePython, TypeCommand)
+		return InField("type", fmt.Errorf("%w %q (want %q or %q)", ErrInvalidJobType, j.Type, TypePython, TypeCommand))
 	case j.Timeout < 0:
-		return ErrNegativeTimeout
+		return InField("timeout", ErrNegativeTimeout)
 	}
 	return nil
 }
@@ -167,6 +175,9 @@ func (f ObserverFunc) Observe(ctx context.Context, e Event) {
 // UseCase defines the job scheduling application operations.
 type UseCase interface {
 	Start(ctx context.Context, configPath string) error
+	// CloseAdmission refuses, for good, every later run, pause and publication. It returns after a
+	// publication being committed, so nothing changes once it has returned. Stop does it too.
+	CloseAdmission()
 	// Stop closes admission for good and waits for running jobs until ctx is done.
 	Stop(ctx context.Context) error
 	// SetPaused pauses or resumes admission. Repeating the current state does nothing; once Stop was
@@ -174,6 +185,8 @@ type UseCase interface {
 	// reserved its job before the pause is already a run and may only then start its process.
 	SetPaused(ctx context.Context, paused bool) error
 	State(ctx context.Context) State
+	// Status reports the state, the number of applied jobs and whether publishing is expected to work.
+	Status(ctx context.Context) Status
 	// Publish adds j to the job file and to the running schedule. created is false when an equivalent
 	// job is already applied. It never overwrites a job, never runs it at once, and works while paused.
 	// ctx can cancel only until the file starts being replaced.

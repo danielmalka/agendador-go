@@ -49,18 +49,25 @@ type version struct {
 }
 
 // OpenWriter takes the lock and proves that path can be replaced keeping its owner and permissions: a
-// regular file (not a link), without extra hard links or ACL, in a directory others cannot write to.
+// regular file (not a link), not read-only, without extra hard links or ACL, in a directory others
+// cannot write to. PublicReason words a refusal; ErrLocked means another writer holds the file.
 func OpenWriter(l *Loader, path string) (*Writer, error) {
+	if err := refuseSymlink(path); err != nil {
+		return nil, err
+	}
 	base, err := readVersion(path)
 	if err != nil {
 		return nil, fmt.Errorf("open job file for publishing: %w", err)
+	}
+	if err := refuseReadOnly(path, base.mode); err != nil {
+		return nil, err
 	}
 	dir, err := os.Stat(filepath.Dir(path))
 	if err != nil {
 		return nil, fmt.Errorf("open job file directory: %w", err)
 	}
 	if dir.Mode().Perm()&0o002 != 0 {
-		return nil, fmt.Errorf("directory of %s is writable by any user (%v)", path, dir.Mode())
+		return nil, fmt.Errorf("%w: %s (%v)", errSharedDir, path, dir.Mode())
 	}
 	lock, err := lockFile(path + ".lock")
 	if err != nil {
@@ -73,7 +80,7 @@ func OpenWriter(l *Loader, path string) (*Writer, error) {
 	probe, err := w.writeAside(base.data, base)
 	if err != nil {
 		_ = lock.Close()
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errNoReplacement, err)
 	}
 	if err := os.Remove(probe); err != nil {
 		_ = lock.Close()

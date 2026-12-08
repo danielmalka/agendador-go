@@ -21,7 +21,7 @@ func refuseACL(f *os.File) error {
 	_, _, errno := syscall.Syscall6(syscall.SYS_FGETXATTR, f.Fd(), uintptr(unsafe.Pointer(name)), 0, 0, 0, 0)
 	switch {
 	case errno == 0:
-		return fmt.Errorf("%w: %s has a POSIX ACL", scheduling.ErrUnsupportedEdit, f.Name())
+		return fmt.Errorf("%w: %w: %s", scheduling.ErrUnsupportedEdit, errHasACL, f.Name())
 	case errors.Is(errno, syscall.ENODATA), errors.Is(errno, syscall.ENOTSUP):
 		return nil
 	}
