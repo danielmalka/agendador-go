@@ -320,6 +320,7 @@ Escreva sempre a expressão entre aspas no YAML (`"*/5 * * * *"`), pois `*` e `@
 ## Comportamento em execução
 
 - **Overlap é pulado.** Se o job ainda está rodando no próximo trigger, o trigger é descartado e é logado em `WARN` (`job skipped: previous run still in progress`). Não há queue.
+- **Pausa (ainda sem acionamento externo).** O serviço sabe pausar e retomar (`SetPaused`), mas nenhuma flag, sinal ou API chama isso hoje: a interface web é que vai chamar. Pausado, os novos triggers são descartados sem log e não são repostos depois; as execuções já iniciadas terminam e os horários seguem os mesmos (um `@every` não é recontado). A pausa não sobrevive ao reinício: o agendador sempre sobe ativo.
 - **Timeout.** Ao estourar `timeout`, o process group inteiro recebe `SIGKILL`. O job é logado como falha com `error="job interrupted: context deadline exceeded"` e `exit_code=-1`.
 - **Exit code.** Código diferente de zero é uma falha (`job failed`, log level `ERROR`). `exit_code=-1` indica que o processo foi morto por sinal ou nunca iniciou (por exemplo, executável inexistente ou `workdir` inválido; o motivo vai no campo `error`).
 - **Captura de output.** Stdout e stderr são capturados separadamente, **64 KiB cada**. Acima disso mantêm-se os primeiros 64 KiB e o resto é descartado em silêncio (o processo filho não trava por pipe cheio). Depois, o log aplica um corte adicional de 4 KiB (veja [Logs](#logs)).
@@ -329,7 +330,7 @@ Escreva sempre a expressão entre aspas no YAML (`"*/5 * * * *"`), pois `*` e `@
 
 ## Shutdown
 
-1. **Primeiro sinal** (`SIGINT` ou `SIGTERM`): o agendador para de disparar novos jobs e espera os que estão rodando terminarem, por até `-shutdown-timeout`.
+1. **Primeiro sinal** (`SIGINT` ou `SIGTERM`): o agendador deixa de admitir execuções (de forma definitiva: não há como retomar), para de disparar novos jobs e espera os que estão rodando terminarem, por até `-shutdown-timeout`.
 2. **Se o prazo esgotar**: os jobs ainda ativos são mortos (`SIGKILL` no process group inteiro, filhos e netos incluídos) e o agendador sai com código `1`.
 3. **Segundo sinal**: aborta a espera na hora, mata os jobs em execução e sai com código `1`. Os jobs rodam em process groups próprios e não recebem o Ctrl+C do terminal; por isso o agendador os mata explicitamente em vez de deixar o processo morrer e orfanar os filhos.
 
@@ -445,14 +446,16 @@ integration_suite                 testes de integração por fluxo de negócio (
 
 Ports (`internal/scheduling/scheduling.go`):
 
-- `UseCase`: `Start(ctx, configPath)`, `Stop(ctx)`
+- `UseCase`: `Start(ctx, configPath)`, `Stop(ctx)`, `SetPaused(ctx, paused)`, `State(ctx)`
 - `JobLoader`: `Load(ctx, path) ([]Job, error)`
 - `ScheduleValidator`: `Validate(ctx, s) error`
 - `Runner`: `Run(ctx, j) (Result, error)`
-- `Scheduler`: `Add(ctx, j, fn)`, `Start(ctx)`, `Stop(ctx)`
+- `Scheduler`: `Prepare(ctx, j, fn)` (valida o horário e devolve a função que instala a entrada), `Start(ctx)`, `Stop(ctx)`
 - `Observer`: `Observe(ctx, e)`
 
 A direção das dependências é sempre dos adapters **para** o pacote de domínio `internal/scheduling`; o domínio não importa nenhum outro pacote do projeto nem frameworks/loggers. Só `cmd/scheduler` conhece os adapters concretos e traduz `Event`/erros para logs (`slog`) e código de saída. O loader recebe a validação de schedule por injeção (`ScheduleValidator`, implementada por `trigger.Validator`), mantendo-o independente da biblioteca de cron.
+
+Quem decide se um trigger vira execução é o service (estado ativo/pausado/encerrando e uma execução por nome de job), não o adapter de cron. O contrato dos eventos está no comentário de `scheduling.Event`.
 
 ### Como acrescentar um novo tipo de job
 

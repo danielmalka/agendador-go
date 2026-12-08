@@ -41,6 +41,20 @@ var (
 	ErrJobSkipped = errors.New("previous run still in progress")
 	// ErrJobPanicked indicates a job execution panicked.
 	ErrJobPanicked = errors.New("job panicked")
+	// ErrStopping indicates the service is shutting down and no longer changes state.
+	ErrStopping = errors.New("scheduler is stopping")
+)
+
+// State says whether triggers are admitted.
+type State string
+
+const (
+	// StateActive admits triggers. It is the state of a service that just started: a pause does not survive a restart.
+	StateActive State = "active"
+	// StatePaused discards new triggers; runs already admitted finish.
+	StatePaused State = "paused"
+	// StateStopping discards new triggers for good.
+	StateStopping State = "stopping"
 )
 
 // Job is a scheduled unit of work.
@@ -87,10 +101,14 @@ func (j Job) Argv() (string, []string) {
 
 // Result is the outcome of one job execution. Output is truncated by the runner.
 type Result struct {
-	ExitCode int
+	ExitCode int // -1 when the process was killed by a signal or never started
 	Duration time.Duration
 	Stdout   string
 	Stderr   string
+	// StdoutTruncated and StderrTruncated report that the stream exceeded the runner's limit.
+	// Part of the Event contract for the run history (card 401, slice 3); no runner sets them yet.
+	StdoutTruncated bool
+	StderrTruncated bool
 }
 
 // EventKind identifies a scheduling or job execution lifecycle event.
@@ -114,12 +132,21 @@ const (
 )
 
 // Event carries a scheduling lifecycle event or asynchronous job error to the entrypoint.
+//
+// A run is one admitted trigger: it emits job_started and then exactly one of job_finished, job_failed
+// or job_panicked, all with the same RunID. A discarded trigger is not a run: an overlap emits
+// job_skipped without RunID, and a trigger discarded by a pause or a shutdown emits nothing.
+// Observe is called from the job's goroutine, concurrently for different jobs.
 type Event struct {
-	Kind     EventKind
+	Kind  EventKind
+	RunID string    // opaque and unique; empty outside a run
+	At    time.Time // UTC; for a run, its start and its end
+	// Job is the full definition, for logging. Anything that stores or serves events must copy only
+	// the fields it needs: Env may hold secrets.
 	Job      Job
-	JobCount int
-	Result   Result
-	Err      error
+	JobCount int    // scheduler_started only
+	Result   Result // job_finished and job_failed only; a panic has no exit code
+	Err      error  // job_failed, job_skipped and job_panicked
 }
 
 // Observer receives scheduling lifecycle events and asynchronous job errors.
@@ -138,7 +165,12 @@ func (f ObserverFunc) Observe(ctx context.Context, e Event) {
 // UseCase defines the job scheduling application operations.
 type UseCase interface {
 	Start(ctx context.Context, configPath string) error
+	// Stop closes admission for good and waits for running jobs until ctx is done.
 	Stop(ctx context.Context) error
+	// SetPaused pauses or resumes admission. Repeating the current state does nothing; once Stop was
+	// called it returns ErrStopping. After it returns with true, no new run starts.
+	SetPaused(ctx context.Context, paused bool) error
+	State(ctx context.Context) State
 }
 
 // JobLoader reads and validates job definitions.
@@ -165,9 +197,14 @@ type Runner interface {
 	Run(ctx context.Context, j Job) (Result, error)
 }
 
+// EntryID identifies one installed entry inside a Scheduler.
+type EntryID int
+
 // Scheduler triggers registered functions on each job's schedule.
 type Scheduler interface {
-	Add(ctx context.Context, j Job, fn func(ctx context.Context)) error
+	// Prepare compiles the job's schedule without registering anything. The returned install adds the
+	// entry, also to a running scheduler, without moving the other entries; it cannot fail.
+	Prepare(ctx context.Context, j Job, fn func(ctx context.Context)) (install func() EntryID, err error)
 	Start(ctx context.Context) error
 	// Stop halts new triggers and waits for running ones until ctx is done.
 	Stop(ctx context.Context) error
