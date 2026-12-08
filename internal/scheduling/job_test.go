@@ -1,6 +1,7 @@
 package scheduling
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -71,5 +72,14 @@ func TestArgv(t *testing.T) {
 				t.Fatalf("got %q %v, want %q %v", bin, args, tt.wantBin, tt.wantArgs)
 			}
 		})
+	}
+}
+
+func TestScheduleValidatorFuncPassesTheScheduleThrough(t *testing.T) {
+	boom := errors.New("boom")
+	var got Schedule
+	v := ScheduleValidatorFunc(func(_ context.Context, s Schedule) error { got = s; return boom })
+	if err := v.Validate(context.Background(), "@daily"); !errors.Is(err, boom) || got != "@daily" {
+		t.Fatalf("schedule = %q, err = %v", got, err)
 	}
 }

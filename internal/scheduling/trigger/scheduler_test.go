@@ -3,10 +3,13 @@ package trigger
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/robfig/cron/v3"
 
 	"github.com/danielmalka/agendador-go/internal/scheduling"
 	"github.com/danielmalka/agendador-go/internal/scheduling/mock"
@@ -24,56 +27,86 @@ func TestValidator(t *testing.T) {
 	}
 }
 
-func TestAddInvalidSchedule(t *testing.T) {
+func install(t *testing.T, s *Scheduler, j scheduling.Job, fn func(context.Context)) scheduling.EntryID {
+	t.Helper()
+	add, err := s.Prepare(context.Background(), j, fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return add()
+}
+
+func TestPrepareInvalidSchedule(t *testing.T) {
 	s := NewScheduler(nil)
-	err := s.Add(context.Background(), scheduling.Job{Name: "j", Schedule: "nope"}, func(context.Context) {})
-	if err == nil || !strings.Contains(err.Error(), `"j"`) {
-		t.Fatalf("err = %v", err)
+	add, err := s.Prepare(context.Background(), scheduling.Job{Name: "j", Schedule: "nope"}, func(context.Context) {})
+	if add != nil || err == nil || !strings.Contains(err.Error(), `"j"`) || len(s.cron.Entries()) != 0 {
+		t.Fatalf("add = %v, err = %v, entries = %d", add != nil, err, len(s.cron.Entries()))
 	}
 }
 
-func TestSkipIfRunningSkipsAndObserves(t *testing.T) {
-	obs := &mock.Observer{}
-	started, release := make(chan struct{}), make(chan struct{})
-	var runs atomic.Int32
-	wrapped := skipIfRunning(scheduling.Job{Name: "slow"}, obs, func(context.Context) {
-		if runs.Add(1) == 1 {
-			close(started)
-			<-release
+func TestInstallIntoRunningCronKeepsTheOtherEntries(t *testing.T) {
+	s := NewScheduler(nil)
+	noop := func(context.Context) {}
+	first := install(t, s, scheduling.Job{Name: "first", Schedule: "@every 1h"}, noop)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Stop(context.Background()) }()
+	running, before := s.cron, s.cron.Entry(cron.EntryID(first)).Next
+
+	add, err := s.Prepare(context.Background(), scheduling.Job{Name: "late", Schedule: "@every 2h"}, noop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(s.cron.Entries()); n != 1 {
+		t.Fatalf("preparing must not register: entries = %d", n)
+	}
+	late := add()
+	entries := s.cron.Entries()
+	if s.cron != running || len(entries) != 2 || late == first || s.cron.Entry(cron.EntryID(late)).Next.IsZero() {
+		t.Fatalf("late entry not installed in the running cron: %+v", entries)
+	}
+	if got := s.cron.Entry(cron.EntryID(first)).Next; before.IsZero() || !got.Equal(before) {
+		t.Fatalf("next @every moved: %v -> %v", before, got)
+	}
+}
+
+func TestPauseAndResumeDoNotTouchTheCronEntries(t *testing.T) {
+	s := NewScheduler(nil)
+	jobs := []scheduling.Job{{Name: "a", Schedule: "@every 1h"}, {Name: "b", Schedule: "@every 2h"}}
+	uc := scheduling.NewService(&mock.Loader{Jobs: jobs}, &mock.Runner{}, s, nil)
+	ctx := context.Background()
+	if err := uc.Start(ctx, "x.yml"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = uc.Stop(ctx) }()
+	snapshot := func() (out []string) {
+		for _, e := range s.cron.Entries() {
+			out = append(out, e.Next.String())
 		}
-	})
-
-	done := make(chan struct{})
-	go func() { wrapped(context.Background()); close(done) }()
-	<-started
-	wrapped(context.Background()) // overlaps: must be skipped
-	close(release)
-	<-done
-
-	if runs.Load() != 1 {
-		t.Fatalf("runs = %d, want 1", runs.Load())
+		slices.Sort(out)
+		return out
 	}
-	ee := obs.Events()
-	if len(ee) != 1 || ee[0].Kind != scheduling.EventJobSkipped || ee[0].Job.Name != "slow" || !errors.Is(ee[0].Err, scheduling.ErrJobSkipped) {
-		t.Fatalf("skip event not recorded: %+v", ee)
+	before := snapshot()
+	for _, paused := range []bool{true, false, false} {
+		if err := uc.SetPaused(ctx, paused); err != nil {
+			t.Fatal(err)
+		}
 	}
-	wrapped(context.Background()) // runs again once free
-	if runs.Load() != 2 {
-		t.Fatalf("runs = %d, want 2 after release", runs.Load())
+	if after := snapshot(); len(after) != 2 || !slices.Equal(before, after) {
+		t.Fatalf("entries changed: %v -> %v", before, after)
 	}
 }
 
 func TestCronTriggersAndStops(t *testing.T) {
 	s := NewScheduler(nil)
 	ran := make(chan struct{}, 1)
-	if err := s.Add(context.Background(), scheduling.Job{Name: "tick", Schedule: "@every 1s"}, func(context.Context) {
+	install(t, s, scheduling.Job{Name: "tick", Schedule: "@every 1s"}, func(context.Context) {
 		select {
 		case ran <- struct{}{}:
 		default:
 		}
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	if err := s.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +124,7 @@ func TestStopCancelsJobContextWhenWaitExpires(t *testing.T) {
 	s := NewScheduler(nil)
 	started, canceled := make(chan struct{}), make(chan struct{})
 	var once atomic.Bool
-	_ = s.Add(context.Background(), scheduling.Job{Name: "hang", Schedule: "@every 1s"}, func(ctx context.Context) {
+	install(t, s, scheduling.Job{Name: "hang", Schedule: "@every 1s"}, func(ctx context.Context) {
 		if once.CompareAndSwap(false, true) {
 			close(started)
 			<-ctx.Done()
@@ -118,21 +151,15 @@ func TestStopCancelsJobContextWhenWaitExpires(t *testing.T) {
 	}
 }
 
-func TestPanicInJobIsRecoveredAndObserved(t *testing.T) {
+// The service recovers its own runs; the adapter still keeps a panicking callback from taking the process down.
+func TestPanicInCallbackIsRecoveredAndObserved(t *testing.T) {
 	obs := &mock.Observer{}
-	var runs atomic.Int32
-	wrapped := skipIfRunning(scheduling.Job{Name: "boom"}, obs, func(context.Context) {
-		if runs.Add(1) == 1 {
-			panic("kaboom")
-		}
-	})
-	wrapped(context.Background()) // must not panic
+	s := NewScheduler(obs)
+	id := install(t, s, scheduling.Job{Name: "boom", Schedule: "@every 1h"}, func(context.Context) { panic("kaboom") })
+	s.cron.Entry(cron.EntryID(id)).WrappedJob.Run() // must not panic
 	ee := obs.Events()
-	if len(ee) != 1 || ee[0].Kind != scheduling.EventJobPanicked || ee[0].Job.Name != "boom" || !errors.Is(ee[0].Err, scheduling.ErrJobPanicked) || !strings.Contains(ee[0].Err.Error(), "kaboom") {
+	if len(ee) != 1 || ee[0].Kind != scheduling.EventJobPanicked || ee[0].Job.Name != "boom" || ee[0].RunID != "" || ee[0].At.IsZero() ||
+		!errors.Is(ee[0].Err, scheduling.ErrJobPanicked) || !strings.Contains(ee[0].Err.Error(), "kaboom") {
 		t.Fatalf("panic event not recorded: %+v", ee)
-	}
-	wrapped(context.Background()) // job is not left marked as running
-	if runs.Load() != 2 {
-		t.Fatalf("runs = %d, want 2", runs.Load())
 	}
 }

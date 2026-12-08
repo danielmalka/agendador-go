@@ -28,8 +28,8 @@ func TestStartRegistersStartsAndStops(t *testing.T) {
 	}
 
 	sched.Fns["a"](context.Background())
-	if len(runner.Ran) != 1 || runner.Ran[0] != "a" {
-		t.Fatalf("ran = %v", runner.Ran)
+	if ran := runner.Ran(); len(ran) != 1 || ran[0] != "a" {
+		t.Fatalf("ran = %v", ran)
 	}
 	ee = obs.Events()
 	if len(ee) != 5 || ee[3].Kind != scheduling.EventJobStarted || ee[4].Kind != scheduling.EventJobFinished {
@@ -81,7 +81,7 @@ func TestLifecycleErrors(t *testing.T) {
 		stop   bool
 	}{
 		{"load error", &mock.Loader{Err: boom}, &mock.Scheduler{}, false},
-		{"add error", &mock.Loader{Jobs: []scheduling.Job{{Name: "a"}}}, &mock.Scheduler{AddErr: boom}, false},
+		{"prepare error", &mock.Loader{Jobs: []scheduling.Job{{Name: "a"}}}, &mock.Scheduler{PrepareErr: boom}, false},
 		{"start error", &mock.Loader{Jobs: []scheduling.Job{{Name: "a"}}}, &mock.Scheduler{StartErr: boom}, false},
 		{"stop error", &mock.Loader{Jobs: []scheduling.Job{{Name: "a"}}}, &mock.Scheduler{StopErr: boom}, true},
 	}
@@ -98,7 +98,7 @@ func TestLifecycleErrors(t *testing.T) {
 			if !errors.Is(err, boom) {
 				t.Fatalf("err = %v, want boom", err)
 			}
-			if tt.sched.Started && (tt.name == "load error" || tt.name == "add error") {
+			if tt.sched.Started && (tt.name == "load error" || tt.name == "prepare error") {
 				t.Error("scheduler must not start after a setup error")
 			}
 		})

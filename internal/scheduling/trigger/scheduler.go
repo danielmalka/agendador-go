@@ -4,7 +4,7 @@ package trigger
 import (
 	"context"
 	"fmt"
-	"sync/atomic"
+	"time"
 
 	"github.com/robfig/cron/v3"
 
@@ -43,7 +43,7 @@ type Scheduler struct {
 
 var _ scheduling.Scheduler = (*Scheduler)(nil)
 
-// NewScheduler builds a scheduler that reports skips and panics to obs.
+// NewScheduler builds a scheduler that reports a panicking callback to obs.
 func NewScheduler(obs scheduling.Observer) *Scheduler {
 	if obs == nil {
 		obs = scheduling.ObserverFunc(func(context.Context, scheduling.Event) {})
@@ -57,14 +57,17 @@ func NewScheduler(obs scheduling.Observer) *Scheduler {
 	}
 }
 
-// Add registers fn on the job's schedule. A trigger is skipped while the
-// previous run of the same job is still going.
-func (s *Scheduler) Add(_ context.Context, j scheduling.Job, fn func(ctx context.Context)) error {
-	wrapped := skipIfRunning(j, s.observer, fn)
-	if _, err := s.cron.AddFunc(string(j.Schedule), func() { wrapped(s.baseCtx) }); err != nil {
-		return fmt.Errorf("schedule job %q: %w", j.Name, err)
+// Prepare parses the job's schedule; the returned install adds it to the same cron, running or not.
+// Overlapping triggers are the caller's concern: fn runs on every one of them.
+func (s *Scheduler) Prepare(_ context.Context, j scheduling.Job, fn func(ctx context.Context)) (func() scheduling.EntryID, error) {
+	schedule, err := parser.Parse(string(j.Schedule))
+	if err != nil {
+		return nil, fmt.Errorf("schedule job %q: %w", j.Name, err)
 	}
-	return nil
+	run := cron.FuncJob(func() { s.fire(s.baseCtx, j, fn) })
+	return func() scheduling.EntryID {
+		return scheduling.EntryID(s.cron.Schedule(schedule, run))
+	}, nil
 }
 
 // Start begins triggering jobs in the background.
@@ -90,27 +93,18 @@ func (s *Scheduler) Stop(ctx context.Context) error {
 	}
 }
 
-func skipIfRunning(j scheduling.Job, obs scheduling.Observer, fn func(ctx context.Context)) func(ctx context.Context) {
-	var running atomic.Bool
-	return func(ctx context.Context) {
-		if !running.CompareAndSwap(false, true) {
-			obs.Observe(ctx, scheduling.Event{
-				Kind: scheduling.EventJobSkipped,
+// fire keeps a panicking callback from taking the process down: the cron library does not recover.
+// The service recovers its own runs, so this event carries no RunID.
+func (s *Scheduler) fire(ctx context.Context, j scheduling.Job, fn func(ctx context.Context)) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.observer.Observe(ctx, scheduling.Event{
+				Kind: scheduling.EventJobPanicked,
+				At:   time.Now().UTC(),
 				Job:  j,
-				Err:  scheduling.ErrJobSkipped,
+				Err:  fmt.Errorf("%w: %v", scheduling.ErrJobPanicked, r),
 			})
-			return
 		}
-		defer running.Store(false)
-		defer func() {
-			if r := recover(); r != nil {
-				obs.Observe(ctx, scheduling.Event{
-					Kind: scheduling.EventJobPanicked,
-					Job:  j,
-					Err:  fmt.Errorf("%w: %v", scheduling.ErrJobPanicked, r),
-				})
-			}
-		}()
-		fn(ctx)
-	}
+	}()
+	fn(ctx)
 }

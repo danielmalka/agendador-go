@@ -41,40 +41,60 @@ func (v *ScheduleValidator) Validate(ctx context.Context, s scheduling.Schedule)
 	return v.Err
 }
 
-// Runner is a test double for scheduling.Runner.
+// Runner is a test double for scheduling.Runner. It is safe for concurrent runs.
 type Runner struct {
 	Res scheduling.Result
 	Err error
-	Ran []string
+	// Fn, when set, produces the outcome instead of Res and Err; a test blocks in it to hold a run open.
+	Fn func(ctx context.Context, j scheduling.Job) (scheduling.Result, error)
+
+	mu  sync.Mutex
+	ran []string
 }
 
-// Run records the job name and returns Res and Err.
-func (r *Runner) Run(_ context.Context, j scheduling.Job) (scheduling.Result, error) {
-	r.Ran = append(r.Ran, j.Name)
+// Run records the job name and returns what Fn, or Res and Err, say.
+func (r *Runner) Run(ctx context.Context, j scheduling.Job) (scheduling.Result, error) {
+	r.mu.Lock()
+	r.ran = append(r.ran, j.Name)
+	r.mu.Unlock()
+	if r.Fn != nil {
+		return r.Fn(ctx, j)
+	}
 	return r.Res, r.Err
+}
+
+// Ran returns the names of the jobs run so far, in order.
+func (r *Runner) Ran() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.ran...)
 }
 
 // Scheduler is a test double for scheduling.Scheduler.
 type Scheduler struct {
-	Fns      map[string]func(context.Context)
-	AddErr   error
-	StartErr error
-	Started  bool
-	Stopped  bool
-	StopErr  error
-	StopCtx  context.Context
+	Fns        map[string]func(context.Context)
+	Installs   int // entries installed, repeated names included
+	PrepareErr error
+	StartErr   error
+	Started    bool
+	Stopped    bool
+	StopErr    error
+	StopCtx    context.Context
 }
 
-// Add stores fn by job name unless AddErr is set.
-func (s *Scheduler) Add(_ context.Context, j scheduling.Job, fn func(context.Context)) error {
-	if s.AddErr != nil {
-		return s.AddErr
+// Prepare returns an install that stores fn by job name, unless PrepareErr is set.
+func (s *Scheduler) Prepare(_ context.Context, j scheduling.Job, fn func(context.Context)) (func() scheduling.EntryID, error) {
+	if s.PrepareErr != nil {
+		return nil, s.PrepareErr
 	}
-	if s.Fns == nil {
-		s.Fns = map[string]func(context.Context){}
-	}
-	s.Fns[j.Name] = fn
-	return nil
+	return func() scheduling.EntryID {
+		if s.Fns == nil {
+			s.Fns = map[string]func(context.Context){}
+		}
+		s.Fns[j.Name] = fn
+		s.Installs++
+		return scheduling.EntryID(s.Installs)
+	}, nil
 }
 
 // Start marks the scheduler as started and returns StartErr.
