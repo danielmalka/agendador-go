@@ -136,7 +136,8 @@ const (
 // A run is one admitted trigger: it emits job_started and then exactly one of job_finished, job_failed
 // or job_panicked, all with the same RunID. A discarded trigger is not a run: an overlap emits
 // job_skipped without RunID, and a trigger discarded by a pause or a shutdown emits nothing.
-// Observe is called from the job's goroutine, concurrently for different jobs.
+// Observe is called from the goroutine of each trigger, so concurrently: for different jobs, and also for
+// the same one, where the job_skipped of an overlap can arrive while the run's job_finished is being observed.
 type Event struct {
 	Kind  EventKind
 	RunID string    // opaque and unique; empty outside a run
@@ -168,7 +169,8 @@ type UseCase interface {
 	// Stop closes admission for good and waits for running jobs until ctx is done.
 	Stop(ctx context.Context) error
 	// SetPaused pauses or resumes admission. Repeating the current state does nothing; once Stop was
-	// called it returns ErrStopping. After it returns with true, no new run starts.
+	// called it returns ErrStopping. After it returns with true, no further trigger is admitted; one that
+	// reserved its job before the pause is already a run and may only then start its process.
 	SetPaused(ctx context.Context, paused bool) error
 	State(ctx context.Context) State
 }
