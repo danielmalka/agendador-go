@@ -21,9 +21,13 @@ type service struct {
 // Option adjusts a service built by NewService.
 type Option func(*service)
 
-// WithClock replaces the clock that stamps events.
+// WithClock replaces the clock that stamps events. A nil clock is ignored.
 func WithClock(now func() time.Time) Option {
-	return func(s *service) { s.now = now }
+	return func(s *service) {
+		if now != nil {
+			s.now = now
+		}
+	}
 }
 
 // NewService builds the scheduling use case.
