@@ -134,3 +134,36 @@ func TestCappedBufferReportsFullWrite(t *testing.T) {
 		t.Fatalf("buffer = %q", b.String())
 	}
 }
+
+// One byte over the limit is truncation; exactly the limit is not. Each run has its own buffers.
+func TestRunReportsTruncationPerStream(t *testing.T) {
+	r := NewRunner(4)
+	for _, c := range []struct {
+		script, stdout, stderr string
+		outCut, errCut         bool
+	}{
+		{script: "printf 12345; printf 1234 >&2", stdout: "1234", stderr: "1234", outCut: true},
+		{script: "printf 1234; printf 12345 >&2", stdout: "1234", stderr: "1234", errCut: true},
+		{script: "printf ok", stdout: "ok"},
+	} {
+		res, err := r.Run(context.Background(), cmdJob("sh", "-c", c.script))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Stdout != c.stdout || res.Stderr != c.stderr || res.StdoutTruncated != c.outCut || res.StderrTruncated != c.errCut {
+			t.Fatalf("%s: %+v", c.script, res)
+		}
+	}
+}
+
+func TestCappedBufferMarksOnlyDiscardedBytes(t *testing.T) {
+	b := &cappedBuffer{max: 2}
+	for _, step := range []struct {
+		write string
+		cut   bool
+	}{{"a", false}, {"b", false}, {"", false}, {"c", true}, {"", true}} {
+		if _, err := b.Write([]byte(step.write)); err != nil || b.truncated != step.cut {
+			t.Fatalf("after %q: truncated = %v, err = %v", step.write, b.truncated, err)
+		}
+	}
+}

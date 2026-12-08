@@ -51,10 +51,12 @@ func (r *Runner) Run(ctx context.Context, j scheduling.Job) (scheduling.Result, 
 	start := time.Now()
 	err := cmd.Run()
 	res := scheduling.Result{
-		ExitCode: cmd.ProcessState.ExitCode(), // -1 when the process never started
-		Duration: time.Since(start),
-		Stdout:   stdout.String(),
-		Stderr:   stderr.String(),
+		ExitCode:        cmd.ProcessState.ExitCode(), // -1 when the process never started
+		Duration:        time.Since(start),
+		Stdout:          stdout.String(),
+		Stderr:          stderr.String(),
+		StdoutTruncated: stdout.truncated,
+		StderrTruncated: stderr.truncated,
 	}
 	return res, classify(ctx, err)
 }
@@ -77,17 +79,20 @@ func buildEnv(extra map[string]string) []string {
 	return ee
 }
 
-// cappedBuffer keeps the first max bytes and silently discards the rest, so the
+// cappedBuffer keeps the first max bytes and discards the rest, noting that it did, so the
 // child never blocks on a full pipe.
 type cappedBuffer struct {
-	buf bytes.Buffer
-	max int
+	buf       bytes.Buffer
+	max       int
+	truncated bool
 }
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {
-	if room := c.max - c.buf.Len(); room > 0 {
-		c.buf.Write(p[:min(room, len(p))])
+	room := max(c.max-c.buf.Len(), 0)
+	if len(p) > room {
+		c.truncated = true
 	}
+	c.buf.Write(p[:min(room, len(p))])
 	return len(p), nil
 }
 
