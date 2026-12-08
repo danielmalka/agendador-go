@@ -163,3 +163,19 @@ func TestPanicInCallbackIsRecoveredAndObserved(t *testing.T) {
 		t.Fatalf("panic event not recorded: %+v", ee)
 	}
 }
+
+// robfig/cron v3.0.1 slices past the end of a time zone prefix that has no expression after it.
+func TestTimeZonePrefixWithoutExpressionIsAnError(t *testing.T) {
+	for _, spec := range []scheduling.Schedule{"TZ=UTC", "CRON_TZ=UTC", "TZ=", "CRON_TZ=America/Sao_Paulo"} {
+		if err := NewValidator().Validate(context.Background(), spec); err == nil {
+			t.Errorf("Validate accepted %q", spec)
+		}
+		add, err := NewScheduler(nil).Prepare(context.Background(), scheduling.Job{Name: "j", Schedule: spec}, func(context.Context) {})
+		if add != nil || err == nil || !strings.Contains(err.Error(), `"j"`) {
+			t.Errorf("Prepare(%q): err = %v", spec, err)
+		}
+	}
+	if err := NewValidator().Validate(context.Background(), "TZ=UTC @daily"); err != nil {
+		t.Errorf("a prefix with an expression stays valid: %v", err)
+	}
+}

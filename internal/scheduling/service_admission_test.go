@@ -236,3 +236,14 @@ func TestRunEventsShareOneIDAndCarryUTCTime(t *testing.T) {
 		}
 	}
 }
+
+func TestNilClockKeepsTheRealOne(t *testing.T) {
+	obs := &mock.Observer{}
+	uc := scheduling.NewService(&mock.Loader{Jobs: []scheduling.Job{{Name: "a"}}}, &mock.Runner{}, &mock.Scheduler{}, obs, scheduling.WithClock(nil))
+	if err := uc.Start(context.Background(), "x.yml"); err != nil {
+		t.Fatal(err)
+	}
+	if ee := obs.Events(); len(ee) == 0 || ee[0].At.IsZero() {
+		t.Fatalf("events = %+v", ee)
+	}
+}

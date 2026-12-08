@@ -129,6 +129,8 @@ const (
 	EventJobSkipped EventKind = "job_skipped"
 	// EventJobPanicked signals that a job run panicked and was recovered.
 	EventJobPanicked EventKind = "job_panicked"
+	// EventSchedulerDegraded signals that a publication ended uncertain and the shutdown began.
+	EventSchedulerDegraded EventKind = "scheduler_degraded"
 )
 
 // Event carries a scheduling lifecycle event or asynchronous job error to the entrypoint.
@@ -136,7 +138,8 @@ const (
 // A run is one admitted trigger: it emits job_started and then exactly one of job_finished, job_failed
 // or job_panicked, all with the same RunID. A discarded trigger is not a run: an overlap emits
 // job_skipped without RunID, and a trigger discarded by a pause or a shutdown emits nothing.
-// Observe is called from the job's goroutine, concurrently for different jobs.
+// Observe is called from the goroutine of each trigger, so concurrently: for different jobs, and also for
+// the same one, where the job_skipped of an overlap can arrive while the run's job_finished is being observed.
 type Event struct {
 	Kind  EventKind
 	RunID string    // opaque and unique; empty outside a run
@@ -168,9 +171,17 @@ type UseCase interface {
 	// Stop closes admission for good and waits for running jobs until ctx is done.
 	Stop(ctx context.Context) error
 	// SetPaused pauses or resumes admission. Repeating the current state does nothing; once Stop was
-	// called it returns ErrStopping. After it returns with true, no new run starts.
+	// called it returns ErrStopping. After it returns with true, no further trigger is admitted; one that
+	// reserved its job before the pause is already a run and may only then start its process.
 	SetPaused(ctx context.Context, paused bool) error
 	State(ctx context.Context) State
+	// Publish adds j to the job file and to the running schedule. created is false when an equivalent
+	// job is already applied. It never overwrites a job, never runs it at once, and works while paused.
+	// ctx can cancel only until the file starts being replaced.
+	Publish(ctx context.Context, j Job) (created bool, err error)
+	// Degraded is closed when a publication ends uncertain. Admission is then closed for good and the
+	// caller must finish the shutdown with Stop.
+	Degraded() <-chan struct{}
 }
 
 // JobLoader reads and validates job definitions.

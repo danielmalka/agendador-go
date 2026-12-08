@@ -3,6 +3,7 @@ package jobfile
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -30,16 +31,17 @@ type fileDTO struct {
 	Jobs []jobDTO `yaml:"jobs"`
 }
 
+// jobDTO is one job, in the file (YAML) and in a definition given by a caller (JSON).
 type jobDTO struct {
-	Name        string            `yaml:"name"`
-	Schedule    string            `yaml:"schedule"`
-	Type        string            `yaml:"type"`
-	Command     string            `yaml:"command"`
-	Args        []string          `yaml:"args"`
-	Interpreter string            `yaml:"interpreter"`
-	Timeout     string            `yaml:"timeout"`
-	Env         map[string]string `yaml:"env"`
-	WorkDir     string            `yaml:"workdir"`
+	Name        string            `yaml:"name" json:"name"`
+	Schedule    string            `yaml:"schedule" json:"schedule"`
+	Type        string            `yaml:"type" json:"type"`
+	Command     string            `yaml:"command" json:"command"`
+	Args        []string          `yaml:"args" json:"args"`
+	Interpreter string            `yaml:"interpreter" json:"interpreter"`
+	Timeout     string            `yaml:"timeout" json:"timeout"`
+	Env         map[string]string `yaml:"env" json:"env"`
+	WorkDir     string            `yaml:"workdir" json:"workdir"`
 }
 
 // Load reads path and returns the validated jobs.
@@ -49,9 +51,13 @@ func (l *Loader) Load(ctx context.Context, path string) ([]scheduling.Job, error
 		return nil, fmt.Errorf("open config: %w", err)
 	}
 	defer f.Close()
+	return l.parse(ctx, path, f)
+}
 
+// parse validates the jobs read from r; path only names them in errors.
+func (l *Loader) parse(ctx context.Context, path string, r io.Reader) ([]scheduling.Job, error) {
 	var file fileDTO
-	dec := yaml.NewDecoder(f)
+	dec := yaml.NewDecoder(r)
 	dec.KnownFields(true)
 	if err := dec.Decode(&file); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
@@ -78,6 +84,30 @@ func (l *Loader) Load(ctx context.Context, path string) ([]scheduling.Job, error
 		jj = append(jj, j)
 	}
 	return jj, nil
+}
+
+// MaxDefinitionBytes bounds a definition given by a caller.
+const MaxDefinitionBytes = 64 * 1024
+
+// DecodeDefinition reads one job given by an outside caller: a JSON object with the fields, types and
+// defaults of a job in the file. Unknown, repeated or differently cased fields are refused. Every error
+// wraps scheduling.ErrInvalidJob.
+func (l *Loader) DecodeDefinition(ctx context.Context, data []byte) (scheduling.Job, error) {
+	if len(data) > MaxDefinitionBytes {
+		return scheduling.Job{}, fmt.Errorf("%w: %d bytes, at most %d", scheduling.ErrInvalidJob, len(data), MaxDefinitionBytes)
+	}
+	var dto jobDTO
+	if err := json.Unmarshal(data, &dto, json.RejectUnknownMembers(true)); err != nil {
+		return scheduling.Job{}, fmt.Errorf("%w: %w", scheduling.ErrInvalidJob, err)
+	}
+	j, err := l.toJob(ctx, dto)
+	if err != nil {
+		return scheduling.Job{}, fmt.Errorf("%w: %w", scheduling.ErrInvalidJob, err)
+	}
+	if err := j.ValidateNew(); err != nil {
+		return scheduling.Job{}, err
+	}
+	return j, nil
 }
 
 func (l *Loader) toJob(ctx context.Context, dto jobDTO) (scheduling.Job, error) {

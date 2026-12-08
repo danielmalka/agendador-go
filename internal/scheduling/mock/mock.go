@@ -14,6 +14,7 @@ var (
 	_ scheduling.Runner            = (*Runner)(nil)
 	_ scheduling.Scheduler         = (*Scheduler)(nil)
 	_ scheduling.Observer          = (*Observer)(nil)
+	_ scheduling.JobPublisher      = (*Publisher)(nil)
 )
 
 // Loader is a test double for scheduling.JobLoader.
@@ -130,3 +131,50 @@ func (o *Observer) Events() []scheduling.Event {
 	copy(ee, o.events)
 	return ee
 }
+
+// Publisher is a test double for scheduling.JobPublisher and the StagedJob it returns. The service
+// serializes publications, so its records need no lock.
+type Publisher struct {
+	VerifyErr error
+	StageErr  error
+	CommitErr error
+	// OnStage and OnCommit run inside the call; a test cancels, blocks or panics there.
+	OnStage   func()
+	OnCommit  func()
+	Staged    []string
+	Committed []string
+	Discarded int
+}
+
+// Verify returns VerifyErr.
+func (p *Publisher) Verify(context.Context) error { return p.VerifyErr }
+
+// Stage records the job name and returns a staged job, unless StageErr is set.
+func (p *Publisher) Stage(_ context.Context, j scheduling.Job) (scheduling.StagedJob, error) {
+	if p.OnStage != nil {
+		p.OnStage()
+	}
+	if p.StageErr != nil {
+		return nil, p.StageErr
+	}
+	p.Staged = append(p.Staged, j.Name)
+	return &stagedJob{publisher: p, name: j.Name}, nil
+}
+
+type stagedJob struct {
+	publisher *Publisher
+	name      string
+}
+
+func (s *stagedJob) Commit() error {
+	if s.publisher.OnCommit != nil {
+		s.publisher.OnCommit()
+	}
+	if s.publisher.CommitErr != nil {
+		return s.publisher.CommitErr
+	}
+	s.publisher.Committed = append(s.publisher.Committed, s.name)
+	return nil
+}
+
+func (s *stagedJob) Discard() { s.publisher.Discarded++ }
