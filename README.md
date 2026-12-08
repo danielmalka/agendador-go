@@ -323,9 +323,10 @@ Escreva sempre a expressão entre aspas no YAML (`"*/5 * * * *"`), pois `*` e `@
 - **Overlap é pulado.** Se o job ainda está rodando no próximo trigger, o trigger é descartado e é logado em `WARN` (`job skipped: previous run still in progress`). Não há queue.
 - **Pausa (ainda sem acionamento externo).** O serviço sabe pausar e retomar (`SetPaused`), mas nenhuma flag, sinal ou API chama isso hoje: a interface web é que vai chamar. Pausado, os novos triggers são descartados sem log e não são repostos depois; as execuções já iniciadas terminam e os horários seguem os mesmos (um `@every` não é recontado). A pausa não sobrevive ao reinício: o agendador sempre sobe ativo.
 - **Publicação de job (ainda sem acionamento externo).** O serviço sabe acrescentar um job ao YAML e ao cron sem reiniciar (`Publish`), mas nenhuma flag ou API chama isso hoje; o binário continua só lendo o arquivo. Veja [Publicação no arquivo de jobs](#publicação-no-arquivo-de-jobs).
+- **Histórico em memória (ainda sem consulta externa).** O agendador guarda as execuções em andamento e as 100 últimas concluídas (pela ordem de término), com estado, horários em UTC, duração, exit code, motivo da falha e até 64 KiB de cada saída, mesmo no log level `info`; também guarda os 1.000 últimos registros do próprio log, a partir do level configurado, com até 12 KiB cada. Nada vai para o disco e um reinício recomeça vazio. Não há flag nem API para consultar isso hoje: a interface web é que vai ler. A saída guardada é a que o job imprimir, inclusive segredos; o `env` do job não é guardado.
 - **Timeout.** Ao estourar `timeout`, o process group inteiro recebe `SIGKILL`. O job é logado como falha com `error="job interrupted: context deadline exceeded"` e `exit_code=-1`.
 - **Exit code.** Código diferente de zero é uma falha (`job failed`, log level `ERROR`). `exit_code=-1` indica que o processo foi morto por sinal ou nunca iniciou (por exemplo, executável inexistente ou `workdir` inválido; o motivo vai no campo `error`).
-- **Captura de output.** Stdout e stderr são capturados separadamente, **64 KiB cada**. Acima disso mantêm-se os primeiros 64 KiB e o resto é descartado em silêncio (o processo filho não trava por pipe cheio). Depois, o log aplica um corte adicional de 4 KiB (veja [Logs](#logs)).
+- **Captura de output.** Stdout e stderr são capturados separadamente, **64 KiB cada**. Acima disso mantêm-se os primeiros 64 KiB, o resto é descartado (o processo filho não trava por pipe cheio) e o resultado registra que aquele fluxo foi truncado; o log não avisa esse corte. Depois, o log aplica um corte adicional de 4 KiB (veja [Logs](#logs)).
 - **Ambiente.** O processo herda o ambiente do agendador; `env` do job soma ou sobrescreve variáveis.
 - **Sem shell.** Pipes (`|`), redirecionamentos (`>`), `&&`, `$VAR`, `~` e curingas (`*`) **não** são interpretados: viram argumentos literais. Caso precise explicitamente de shell, veja o exemplo com `sh -c` na seção [How To](#7-usar-recursos-de-shell-como-pipes-e-redirecionamentos).
 - **Panic.** Um panic dentro da execução de um job é recuperado e logado em `ERROR` (`job panicked`); o agendador e os demais jobs continuam.
@@ -453,6 +454,7 @@ internal/scheduling               domínio: entidades (Job, Result, Event), erro
 internal/scheduling/jobfile       driven adapter YAML das ports JobLoader e JobPublisher
 internal/scheduling/process       driven adapter os/exec da port Runner
 internal/scheduling/trigger       driven adapter robfig/cron das ports Scheduler e ScheduleValidator
+internal/scheduling/history       histórico em memória: execuções (port Observer) e log do serviço (slog.Handler)
 internal/scheduling/mock          test doubles das ports do domínio
 integration_suite                 testes de integração por fluxo de negócio (tag integration)
 ```
@@ -467,7 +469,7 @@ Ports (`internal/scheduling/scheduling.go`):
 - `Scheduler`: `Prepare(ctx, j, fn)` (valida o horário e devolve a função que instala a entrada), `Start(ctx)`, `Stop(ctx)`
 - `Observer`: `Observe(ctx, e)`
 
-A direção das dependências é sempre dos adapters **para** o pacote de domínio `internal/scheduling`; o domínio não importa nenhum outro pacote do projeto nem frameworks/loggers. Só `cmd/scheduler` conhece os adapters concretos e traduz `Event`/erros para logs (`slog`) e código de saída. O loader recebe a validação de schedule por injeção (`ScheduleValidator`, implementada por `trigger.Validator`), mantendo-o independente da biblioteca de cron.
+A direção das dependências é sempre dos adapters **para** o pacote de domínio `internal/scheduling`; o domínio não importa nenhum outro pacote do projeto nem frameworks/loggers. Só `cmd/scheduler` conhece os adapters concretos e leva `Event`/erros para o histórico, para os logs (`slog`) e para o código de saída. O loader recebe a validação de schedule por injeção (`ScheduleValidator`, implementada por `trigger.Validator`), mantendo-o independente da biblioteca de cron.
 
 Quem decide se um trigger vira execução é o service (estado ativo/pausado/encerrando e uma execução por nome de job), não o adapter de cron. O contrato dos eventos está no comentário de `scheduling.Event`.
 
@@ -498,6 +500,6 @@ Os testes do executor (`internal/scheduling/process`) e da suíte de integraçã
 - Sem hot reload: alterar o YAML exige reiniciar o agendador.
 - Sem retry automático de jobs que falharam.
 - Sem API HTTP e sem metrics.
-- Sem persistência: não há histórico de execuções nem recuperação de triggers perdidos enquanto o agendador estava parado.
+- Sem persistência: o histórico de execuções e de log fica só em memória, e triggers perdidos enquanto o agendador estava parado não são recuperados.
 - Sem queue: triggers que coincidem com uma execução em andamento são descartados.
 - Sem execução por shell; veja [Como usar `sh -c` no How To](#7-usar-recursos-de-shell-como-pipes-e-redirecionamentos) para o caso em que você a quer explicitamente.

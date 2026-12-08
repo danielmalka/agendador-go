@@ -4,7 +4,7 @@ Instruções para quem altera este repositório. Comportamento para o usuário: 
 
 ## Dependências
 
-- Adapters (`internal/scheduling/jobfile`, `process`, `trigger`) importam o domínio `internal/scheduling`; o domínio não importa adapter, framework nem logger. Só `cmd/scheduler` conhece os adapters concretos. (origem: cartão 401, 2026-12-07, Malka)
+- Adapters (`internal/scheduling/jobfile`, `process`, `trigger`, `history`) importam o domínio `internal/scheduling`; o domínio não importa adapter, framework nem logger. Só `cmd/scheduler` conhece os adapters concretos. (origem: cartão 401, 2026-12-07, Malka)
 - Convenções de Go e de pastas: `.agents/skills/go-way.md` e `.agents/skills/architecture.md`. (origem: cartão 401, 2026-12-07, Malka)
 
 ## Admissão e pausa
@@ -24,6 +24,12 @@ Instruções para quem altera este repositório. Comportamento para o usuário: 
 - Nunca sobrescrever um job nem uma versão editada à mão; sem observador de arquivo. (origem: cartão 401, 2026-12-07, Malka)
 - Não re-renderize a árvore YAML do arquivo existente nem serialize o job por struct: o yaml.v3 desloca comentários e corrompe textos com várias linhas. Anexe o item montado por `encodeItem`. (origem: cartão 401, 2026-12-07, Backend)
 - Definição vinda de fora passa por `Loader.DecodeDefinition` ou, no mínimo, por `Job.ValidateNew`: quem cria um job executa comandos como o serviço. (origem: cartão 401, 2026-12-07, Cinza)
+
+## Histórico
+
+- Em memória, sem disco: todas as execuções em andamento, as 100 últimas concluídas por ordem de término, 64 KiB por fluxo; 1.000 registros de log de até 12 KiB. Reiniciar zera. (origem: cartão 401, 2026-12-07, Malka)
+- Copiar do `Event` só o que é mostrado: nunca a struct `Job` nem o `env`. (origem: cartão 401, 2026-12-07, Malka)
+- No observador de `cmd/scheduler`, o histórico vem antes do log, e só o primeiro fim de cada execução vale: um panic ao logar gera um segundo evento final. (origem: cartão 401, 2026-12-07, Backend)
 
 ## Comandos
 
