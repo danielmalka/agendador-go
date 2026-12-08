@@ -9,6 +9,9 @@ import (
 var (
 	// ErrInvalidJob indicates a new definition that fails validation.
 	ErrInvalidJob = errors.New("invalid job")
+	// ErrMalformedJob indicates a definition that could not even be read: bad syntax, unknown or repeated
+	// field, or a value of the wrong type. It comes together with ErrInvalidJob.
+	ErrMalformedJob = errors.New("malformed job definition")
 	// ErrNameConflict indicates a new definition that reuses a name with different content.
 	ErrNameConflict = errors.New("name already used by a different job")
 	// ErrConfigChanged indicates the job file is no longer the version the service applied.
@@ -60,6 +63,7 @@ func (s *service) Publish(ctx context.Context, j Job) (created bool, err error) 
 	if s.admission.current() == StateStopping {
 		return false, ErrStopping
 	}
+	defer func() { s.noteJobFile(err) }()
 	if err := s.publisher.Verify(ctx); err != nil {
 		return false, err
 	}
@@ -79,7 +83,7 @@ func (s *service) Publish(ctx context.Context, j Job) (created bool, err error) 
 func (s *service) addPublished(ctx context.Context, j Job) error {
 	install, err := s.scheduler.Prepare(ctx, j, s.jobFunc(j))
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalidJob, err)
+		return InField("schedule", fmt.Errorf("%w: %w", ErrInvalidJob, err))
 	}
 	staged, err := s.publisher.Stage(ctx, j)
 	if err != nil {
@@ -116,5 +120,17 @@ func (s *service) commit(j Job, staged StagedJob, install func() EntryID) (err e
 	}
 	install()
 	s.jobs[j.Name] = j
+	s.applied.Add(1)
 	return nil
+}
+
+// noteJobFile remembers whether the latest publication could use the job file.
+func (s *service) noteJobFile(err error) {
+	switch {
+	case err == nil, errors.Is(err, ErrNameConflict):
+		s.fileFailed.Store(false)
+	case errors.Is(err, ErrConfigChanged), errors.Is(err, ErrUnsupportedEdit),
+		errors.Is(err, ErrWriteFailed), errors.Is(err, ErrCommitUncertain):
+		s.fileFailed.Store(true)
+	}
 }

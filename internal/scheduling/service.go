@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -21,6 +22,10 @@ type service struct {
 
 	changes sync.Mutex     // one change of the job file at a time; guards jobs
 	jobs    map[string]Job // the applied definitions, by name
+
+	// Read by Status without waiting for a change in progress.
+	applied    atomic.Int64 // len(jobs)
+	fileFailed atomic.Bool
 }
 
 // Option adjusts a service built by NewService.
@@ -71,6 +76,7 @@ func (s *service) Start(ctx context.Context, configPath string) error {
 		}
 		install()
 		s.jobs[j.Name] = j
+		s.applied.Store(int64(len(s.jobs)))
 		s.observe(ctx, Event{Kind: EventJobRegistered, Job: j})
 	}
 
@@ -95,6 +101,16 @@ func (s *service) SetPaused(_ context.Context, paused bool) error {
 // Degraded implements UseCase.
 func (s *service) Degraded() <-chan struct{} {
 	return s.degraded
+}
+
+// Status implements UseCase.
+func (s *service) Status(ctx context.Context) Status {
+	state := s.State(ctx)
+	return Status{
+		State:    state,
+		Jobs:     int(s.applied.Load()),
+		Writable: s.publisher != nil && !s.fileFailed.Load() && state != StateStopping,
+	}
 }
 
 // State implements UseCase.
