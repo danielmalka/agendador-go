@@ -4,8 +4,8 @@
 // ships nothing and uses the same /api/v1 as a local agent. Exit 0 on success, 1 on a failed check,
 // 77 when Playwright is unavailable, so a Go test can skip with a clear reason.
 //
-// Env: BASE (http://127.0.0.1:port), SCENARIO (main|readonly), SHOTS_DIR (optional),
-//      PLAYWRIGHT_CHROMIUM (optional executable path).
+// Env: BASE (http://127.0.0.1:port), SCENARIO (main|readonly|down), SHOTS_DIR (optional),
+//      PLAYWRIGHT_CHROMIUM (optional executable path), SHUTDOWN_MARKER (main scenario).
 
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -68,6 +68,15 @@ async function until(what, fn, timeout = 12000) {
 
 async function textOf(page, selector) {
   return ((await page.locator(selector).textContent()) || '').trim();
+}
+
+async function tabTo(page, id) {
+  await page.evaluate(() => document.body.focus());
+  for (let i = 0; i < 60; i++) {
+    await page.keyboard.press('Tab');
+    if (await page.evaluate((wanted) => document.activeElement && document.activeElement.id === wanted, id)) return true;
+  }
+  return false;
 }
 
 async function waitText(page, selector, want, timeout = 12000) {
@@ -284,6 +293,90 @@ async function mainScenario(page) {
   await until('the missing run message', async () => (await textOf(page, '#run-problem')).includes('não está mais no histórico'));
   check(!(await page.locator('#run-back').isHidden()), 'no way back from a missing run');
   ok('an expired execution explains itself and offers the way back');
+
+  // A malformed escape in the hash is a run that cannot exist, not a broken screen.
+  await page.goto(BASE + '/#/execucoes/%ZZ');
+  await until('the malformed hash message', async () => (await textOf(page, '#run-problem')).includes('não está mais no histórico'));
+  await page.click('#run-reload');
+  await until('the list after the malformed hash', async () => (await page.locator('#runs-body tr').count()) > 0);
+  ok('a malformed hash opens the missing-run screen and the list still works');
+
+  // A "__proto__" env key is data like any other and must reach the API.
+  await page.goto(BASE + '/#/');
+  await waitText(page, '#status-state', 'Ativo');
+  await fillJob(page, { name: 'env-proto', schedule: '@daily', type: 'command', command: 'echo', args: ['ok'], env: '__proto__=valor' });
+  await submit(page);
+  await until('the env job', async () => (await textOf(page, '#form-result')).includes('criado'));
+  const afterEnv = await api('GET', '/scheduler');
+  check(afterEnv.data.jobs > 0, 'the env job did not reach the service');
+  ok('an env key __proto__ reaches the API');
+
+  if (SHOTS_DIR) {
+    await capture(page);
+    ok('screenshots written to ' + SHOTS_DIR);
+  }
+
+  // Escape cancels the shutdown without touching the service.
+  await page.goto(BASE + '/#/');
+  await waitText(page, '#status-state', 'Ativo');
+  await page.click('#shutdown-button');
+  check(!(await page.locator('#shutdown-confirm').isHidden()), 'the shutdown confirmation did not open');
+  const warning = await textOf(page, '#shutdown-confirm-note');
+  for (const phrase of ['sair do ar', 'prazo', 'iniciar o processo de novo']) {
+    check(warning.includes(phrase), 'the shutdown confirmation lacks ' + phrase);
+  }
+  check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'shutdown-confirm-yes'), 'focus did not move to the shutdown confirmation');
+  await page.keyboard.press('Escape');
+  check(await page.locator('#shutdown-confirm').isHidden(), 'Escape did not close the shutdown confirmation');
+  check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'shutdown-button'), 'focus did not return to the shutdown button');
+  check((await api('GET', '/scheduler')).status === 200, 'Escape shut the service down');
+  ok('Escape cancels the shutdown and leaves the service running');
+
+  // Keyboard-only shutdown while a job is running. The marker proves the job finished.
+  const marker = process.env.SHUTDOWN_MARKER;
+  check(Boolean(marker), 'SHUTDOWN_MARKER is required for the main scenario');
+  const slowShutdown = await api('POST', '/jobs', {
+    name: 'desligando', schedule: '@every 2s', type: 'command', command: 'sh', args: ['-c', 'sleep 6; touch ' + marker],
+  });
+  check(slowShutdown.status === 201, 'the shutdown job answered ' + slowShutdown.status);
+  await until('a running shutdown job', async () => (await runningRuns('desligando')).length > 0, 15000);
+
+  await page.goto(BASE + '/#/');
+  await waitText(page, '#status-state', 'Ativo');
+  const requests = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/api/v1/')) requests.push(request.url());
+  });
+  await page.route('**/api/v1/shutdown', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    await route.continue();
+  });
+  check(await tabTo(page, 'shutdown-button'), 'tabbing never reached the shutdown button');
+  const ring = await page.evaluate(() => {
+    const style = getComputedStyle(document.activeElement);
+    return { outline: style.outlineStyle, width: style.outlineWidth };
+  });
+  check(ring.outline !== 'none' && ring.width !== '0px', 'no visible focus ring on the shutdown button');
+  await page.keyboard.press('Enter');
+  check(!(await page.locator('#shutdown-confirm').isHidden()), 'the keyboard did not open the confirmation');
+  check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'shutdown-confirm-yes'), 'focus is not on the confirmation');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(250);
+  check((await textOf(page, '#shutdown-button')) !== 'Desligando…', 'the screen said Desligando… before the 202');
+  check(await page.locator('#shutdown-button').isDisabled(), 'the shutdown button stayed enabled while waiting');
+  await until('the final shutdown state', async () => !(await page.locator('#shutdown-final').isHidden()), 15000);
+  await page.unroute('**/api/v1/shutdown');
+  check((await textOf(page, '#status-state')) === 'Encerrando', 'the final badge is not Encerrando');
+  check((await textOf(page, '#shutdown-button')).includes('Desligando'), 'the shutdown button did not reach Desligando…');
+  for (const id of ['pause-button', 'shutdown-button', 'job-submit', 'job-name']) {
+    check(await page.locator('#' + id).isDisabled(), id + ' is not disabled after the shutdown');
+  }
+  check(await page.locator('#shutdown-confirm').isHidden(), 'the confirmation stayed open after the shutdown');
+  await page.waitForTimeout(300);
+  const settled = requests.length;
+  await page.waitForTimeout(4500);
+  check(requests.length === settled, 'requests after shutdown: ' + requests.slice(settled).join(', '));
+  ok('the keyboard shutdown waits for the 202, finishes the running job and leaves a static screen with no requests');
 }
 
 async function readonlyScenario(page) {
@@ -295,7 +388,65 @@ async function readonlyScenario(page) {
     check(await page.locator('#' + id).isDisabled(), id + ' is not disabled');
   }
   check(!(await page.locator('#pause-button').isDisabled()), 'pause should keep working');
-  ok('with the job file readonly the form is off, with the reason, and pause still works');
+  check(!(await page.locator('#shutdown-button').isDisabled()), 'shutdown should keep working');
+  ok('with the job file readonly the form is off, with the reason, and pause and shutdown still work');
+}
+
+async function downScenario(page) {
+  // The API never answers: a clear error, not a final state.
+  await page.route('**/api/v1/**', (route) => route.abort('connectionrefused'));
+  await page.goto(BASE + '/#/');
+  await until('the unavailable status', async () => (await textOf(page, '#status-state')) === 'sem resposta');
+  await page.click('#shutdown-button');
+  check(!(await page.locator('#shutdown-confirm').isHidden()), 'the confirmation did not open');
+  await page.click('#shutdown-confirm-yes');
+  await until('the clear shutdown error', async () => (await textOf(page, '#shutdown-problem')).length > 0);
+  check((await textOf(page, '#shutdown-problem')).includes('Não foi possível falar com o serviço'), 'the error is not clear');
+  check(await page.locator('#shutdown-final').isHidden(), 'a failed request showed the final state');
+  check(!(await page.locator('#shutdown-button').isDisabled()), 'the button did not come back after the error');
+  await page.unroute('**/api/v1/**');
+  ok('a shutdown with no answer shows a clear error and no final state');
+
+  // 503 stopping: the service is already going; same static end, no error shown.
+  await page.route('**/api/v1/scheduler', (route) => route.fulfill({
+    status: 200, contentType: 'application/json', body: JSON.stringify({ paused: false, jobs: 1, writable: true }),
+  }));
+  await page.route('**/api/v1/shutdown', (route) => route.fulfill({
+    status: 503, contentType: 'application/json',
+    body: JSON.stringify({ code: 'stopping', message: 'O serviço está encerrando', request_id: 'r1' }),
+  }));
+  await page.goto(BASE + '/#/');
+  await page.reload();
+  await waitText(page, '#status-state', 'Ativo');
+  await page.click('#shutdown-button');
+  await page.click('#shutdown-confirm-yes');
+  await until('the stopping final state', async () => !(await page.locator('#shutdown-final').isHidden()));
+  check((await textOf(page, '#shutdown-final')).includes('já estava encerrando'), 'the 503 message is wrong');
+  check(await page.locator('#shutdown-problem').isHidden(), 'a 503 stopping was shown as an error');
+  await page.unroute('**/api/v1/scheduler');
+  await page.unroute('**/api/v1/shutdown');
+  ok('a 503 stopping is treated as the shutdown state, not an error');
+
+  // A network cut with the API up this session is the expected end: the port closed after the 202.
+  await page.goto(BASE + '/#/');
+  await page.reload();
+  await waitText(page, '#status-state', 'Ativo');
+  const requests = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/api/v1/')) requests.push(request.url());
+  });
+  await page.route('**/api/v1/shutdown', (route) => route.abort('connectionreset'));
+  await page.click('#shutdown-button');
+  await page.click('#shutdown-confirm-yes');
+  await until('the cut final state', async () => !(await page.locator('#shutdown-final').isHidden()));
+  check((await textOf(page, '#shutdown-final')).includes('Serviço desligado'), 'a cut was not treated as the end');
+  check(await page.locator('#shutdown-problem').isHidden(), 'a cut after the 202 was shown as an error');
+  await page.waitForTimeout(300);
+  const settled = requests.length;
+  await page.waitForTimeout(2600);
+  check(requests.length === settled, 'requests after the cut: ' + requests.slice(settled).join(', '));
+  await page.unroute('**/api/v1/shutdown');
+  ok('a connection cut after the 202 is the expected end, with no error and no polling');
 }
 
 async function shoot(page, name, width, height) {
@@ -321,6 +472,10 @@ async function capture(page) {
   await until('log rows for the screenshot', async () => (await page.locator('#logs-body tr').count()) > 0);
   await shoot(page, 'log-pc.png', 1280, 900);
   await shoot(page, 'log-estreito.png', 390, 844);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(BASE + '/#/');
+  await page.reload();
+  await waitText(page, '#status-state', 'Ativo');
 }
 
 // --- run --------------------------------------------------------------------
@@ -345,13 +500,8 @@ async function capture(page) {
 
   try {
     if (SCENARIO === 'readonly') await readonlyScenario(page);
-    else {
-      await mainScenario(page);
-      if (SHOTS_DIR) {
-        await capture(page);
-        ok('screenshots written to ' + SHOTS_DIR);
-      }
-    }
+    else if (SCENARIO === 'down') await downScenario(page);
+    else await mainScenario(page);
     check(errors.length === 0, 'browser errors: ' + errors.join(' | '));
     ok('no browser console or page errors');
     console.log('PASS ' + PASS.length + ' checks (' + SCENARIO + ')');

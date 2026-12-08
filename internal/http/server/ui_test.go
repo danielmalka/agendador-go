@@ -49,6 +49,7 @@ func TestScreenHasTheElementsTheScriptUses(t *testing.T) {
 	ids := []string{
 		"announcer", "status-state", "status-jobs", "status-writable", "stopping-note", "status-problem",
 		"pause-button", "pause-confirm", "pause-confirm-yes", "pause-confirm-no",
+		"shutdown-button", "shutdown-problem", "shutdown-confirm", "shutdown-confirm-yes", "shutdown-confirm-no", "shutdown-final",
 		"writable-note", "job-form", "form-problem", "form-result", "job-submit",
 		"job-name", "job-schedule", "job-type", "job-command", "job-args", "job-env",
 		"job-timeout", "job-workdir", "job-interpreter",
@@ -62,6 +63,20 @@ func TestScreenHasTheElementsTheScriptUses(t *testing.T) {
 	for _, id := range ids {
 		if !strings.Contains(page, `id="`+id+`"`) {
 			t.Errorf("missing element id %q", id)
+		}
+	}
+}
+
+// The confirmation must state the three consequences Malka asked for: the screen goes away, running
+// jobs finish within the deadline, and coming back needs the process to be started again.
+func TestShutdownConfirmationExplainsTheConsequences(t *testing.T) {
+	a := newAPI(t)
+	page := a.get(t, "/").raw
+	for _, want := range []string{
+		"Desligar o serviço?", "vão sair do ar", "terminam dentro do prazo", "iniciar o processo de novo",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the shutdown confirmation lacks %q", want)
 		}
 	}
 }

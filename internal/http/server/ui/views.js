@@ -5,7 +5,7 @@
 
 import {
   $, el, announce, hide, showProblem, problemText, request, fmtTime, fmtDuration, stateLabel,
-  FIELDS, PAGE, state, inputFor,
+  FIELDS, PAGE, state, inputFor, ApiError, API,
 } from './core.js';
 
 function noteStopping(err) {
@@ -18,6 +18,7 @@ function noteStopping(err) {
 // --- status and pause -------------------------------------------------------
 
 export async function loadStatus({ silent = false } = {}) {
+  if (state.shutdown) return;
   try {
     const { data } = await request('GET', '/scheduler');
     state.status = data;
@@ -25,7 +26,7 @@ export async function loadStatus({ silent = false } = {}) {
     if (!silent) hide('status-problem');
     renderStatus();
   } catch (err) {
-    if (!silent) {
+    if (!silent && !state.shutdown) {
       showProblem('status-problem', err);
       $('status-state').textContent = 'sem resposta';
       $('status-state').dataset.kind = 'down';
@@ -39,19 +40,22 @@ function formControls() {
 
 export function renderStatus() {
   const status = state.status;
-  if (!status) return;
-  const kind = state.stopping ? 'stopping' : status.paused ? 'paused' : 'active';
+  if (!status && !state.shutdown) return;
+  const kind = state.shutdown || state.stopping ? 'stopping' : status.paused ? 'paused' : 'active';
   const badge = $('status-state');
   badge.dataset.kind = kind;
   badge.textContent = { stopping: 'Encerrando', paused: 'Pausado', active: 'Ativo' }[kind];
-  $('status-jobs').textContent = String(status.jobs);
-  $('status-writable').textContent = status.writable ? 'Ligada' : 'Desligada';
-  $('stopping-note').hidden = !state.stopping;
-  $('writable-note').hidden = status.writable;
+  $('status-jobs').textContent = status ? String(status.jobs) : '—';
+  $('status-writable').textContent = status ? (status.writable ? 'Ligada' : 'Desligada') : '—';
+  $('stopping-note').hidden = !state.stopping || state.shutdown;
+  $('writable-note').hidden = state.shutdown || (status ? status.writable : true);
   const pause = $('pause-button');
-  pause.textContent = status.paused ? 'Retomar' : 'Pausar';
-  pause.disabled = state.busy;
-  const readonly = !status.writable;
+  pause.textContent = status && status.paused ? 'Retomar' : 'Pausar';
+  pause.disabled = state.busy || state.shutdown || state.stopping;
+  const shutdown = $('shutdown-button');
+  shutdown.textContent = state.shutdown ? 'Desligando…' : 'Desligar';
+  shutdown.disabled = state.busy || state.shutdown || state.stopping;
+  const readonly = state.shutdown || !status || !status.writable;
   for (const node of formControls()) node.disabled = readonly;
   $('job-submit').textContent = state.formBusy ? 'Enviando…' : 'Criar job';
   // Only the button goes out of action during a submission: disabling the fields would drop focus
@@ -60,6 +64,7 @@ export function renderStatus() {
 }
 
 export function openConfirm() {
+  closeShutdownConfirm(false);
   state.pauseOpen = true;
   $('pause-confirm').hidden = false;
   $('pause-confirm-yes').focus();
@@ -73,7 +78,7 @@ export function closeConfirm(refocus) {
 }
 
 export async function setPaused(paused) {
-  if (state.busy) return;
+  if (state.busy || state.shutdown) return;
   state.busy = true;
   renderStatus();
   try {
@@ -90,6 +95,101 @@ export async function setPaused(paused) {
     closeConfirm(true);
   } finally {
     state.busy = false;
+    renderStatus();
+  }
+}
+
+// --- shutdown ---------------------------------------------------------------
+
+export function openShutdownConfirm() {
+  if (state.busy || state.shutdown) return;
+  closeConfirm(false);
+  state.shutdownOpen = true;
+  hide('shutdown-problem');
+  $('shutdown-confirm').hidden = false;
+  $('shutdown-confirm-yes').focus();
+}
+
+export function closeShutdownConfirm(refocus) {
+  if (!state.shutdownOpen) return;
+  state.shutdownOpen = false;
+  $('shutdown-confirm').hidden = true;
+  if (refocus) $('shutdown-button').focus();
+}
+
+// enterShutdown is the final, static state: the poll timer stops, the navigation loses its targets
+// and every control is disabled, so the screen sends no request after the service is gone.
+function enterShutdown(alreadyStopping) {
+  state.shutdown = true;
+  state.busy = false;
+  state.formBusy = false;
+  state.pauseOpen = false;
+  state.shutdownOpen = false;
+  $('pause-confirm').hidden = true;
+  $('shutdown-confirm').hidden = true;
+  hide('shutdown-problem');
+  hide('status-problem');
+  hide('stopping-note');
+  hide('writable-note');
+  const message = alreadyStopping
+    ? 'O serviço já estava encerrando. Esta tela não vai mais atualizar; para voltar, inicie o processo de novo.'
+    : 'Serviço desligado. Esta tela não vai mais atualizar. Para voltar, inicie o processo de novo.';
+  $('shutdown-final').querySelector('p').textContent = message;
+  $('shutdown-final').hidden = false;
+  for (const link of document.querySelectorAll('nav a[data-route]')) {
+    link.removeAttribute('href');
+    link.setAttribute('aria-disabled', 'true');
+  }
+  if (state.pollTimer !== null) {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
+  renderStatus();
+  announce(message);
+}
+
+export async function requestShutdown() {
+  if (state.busy || state.shutdown) return;
+  state.busy = true;
+  hide('shutdown-problem');
+  renderStatus();
+  try {
+    let res;
+    try {
+      res = await fetch(API + '/shutdown', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'X-Local-Request': '1' },
+        body: '{}',
+      });
+    } catch (err) {
+      // The port can close right after the 202; if the API answered earlier in this session, this is
+      // the expected end. With no answer ever, the caller gets a clear error instead.
+      if (state.status) {
+        enterShutdown(false);
+        return;
+      }
+      throw err;
+    }
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    if (res.status === 202) {
+      enterShutdown(false);
+      return;
+    }
+    if (res.status === 503 && data && data.code === 'stopping') {
+      enterShutdown(true);
+      return;
+    }
+    throw new ApiError(res.status, data);
+  } catch (err) {
+    state.busy = false;
+    showProblem('shutdown-problem', err);
+    announce(problemText(err));
     renderStatus();
   }
 }
@@ -131,7 +231,7 @@ function buildJob() {
   const args = $('job-args').value.split('\n');
   while (args.length && args[args.length - 1] === '') args.pop();
   if (args.length) job.args = args;
-  const env = {};
+  const env = Object.create(null); // a "__proto__" key must reach the JSON, not the prototype
   for (const line of $('job-env').value.split('\n')) {
     if (line.trim() === '') continue;
     const at = line.indexOf('=');
@@ -148,7 +248,7 @@ function buildJob() {
 
 export async function submitJob(event) {
   event.preventDefault();
-  if (state.busy || state.formBusy) return;
+  if (state.busy || state.formBusy || state.shutdown) return;
   clearFormProblems();
   hide('form-result');
   const built = buildJob();
@@ -232,7 +332,7 @@ export async function loadRuns({ silent = false } = {}) {
 }
 
 export async function loadOlderRuns() {
-  if (!state.runs.next || state.busy) return;
+  if (!state.runs.next || state.busy || state.shutdown) return;
   state.busy = true;
   renderRuns();
   try {
@@ -285,7 +385,24 @@ function renderRun(run) {
   $('run-stderr-note').hidden = !run.stderr_truncated;
 }
 
+// showRunUnavailable explains a run that is not in the history, including a malformed hash (a bad
+// percent escape without a request). The reload button leads back to the list.
+function showRunUnavailable() {
+  $('run-meta').hidden = true;
+  $('run-output').hidden = true;
+  $('run-running').hidden = true;
+  $('run-problem').textContent = 'Essa execução não está mais no histórico. Volte para a lista e recomece.';
+  $('run-problem').hidden = false;
+  $('run-reload').hidden = false;
+  $('run-title').textContent = 'Execução';
+}
+
 export async function loadRun({ silent = false } = {}) {
+  if (state.shutdown) return;
+  if (state.runInvalid) {
+    showRunUnavailable();
+    return;
+  }
   const id = state.runId;
   try {
     const { data } = await request('GET', '/runs/' + encodeURIComponent(id));
@@ -295,15 +412,8 @@ export async function loadRun({ silent = false } = {}) {
     renderRun(data);
   } catch (err) {
     if (silent) return;
-    $('run-meta').hidden = true;
-    $('run-output').hidden = true;
-    $('run-running').hidden = true;
-    $('run-problem').textContent = err.status === 404
-      ? 'Essa execução não está mais no histórico. Volte para a lista e recomece.'
-      : problemText(err);
-    $('run-problem').hidden = false;
-    $('run-reload').hidden = false;
-    $('run-title').textContent = 'Execução';
+    showRunUnavailable();
+    if (err.status !== 404) $('run-problem').textContent = problemText(err);
   }
 }
 
@@ -355,7 +465,7 @@ export async function loadLogs({ silent = false } = {}) {
 }
 
 export async function loadOlderLogs() {
-  if (!state.logs.next || state.busy) return;
+  if (!state.logs.next || state.busy || state.shutdown) return;
   state.busy = true;
   renderLogs();
   try {

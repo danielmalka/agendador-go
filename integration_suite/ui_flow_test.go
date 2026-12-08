@@ -126,9 +126,10 @@ func TestScreenInAHeadlessBrowser(t *testing.T) {
 	browserPath := chromium(t)
 	bin := buildScheduler(t)
 	p := started(t, bin, dailySeed)
+	marker := filepath.Join(t.TempDir(), "finished")
 
 	cmd := exec.Command("node", filepath.Join("..", "scripts", "ui_e2e.cjs"))
-	cmd.Env = append(os.Environ(), "BASE=http://"+p.address, "NODE_PATH="+module)
+	cmd.Env = append(os.Environ(), "BASE=http://"+p.address, "NODE_PATH="+module, "SHUTDOWN_MARKER="+marker)
 	if browserPath != "" {
 		cmd.Env = append(cmd.Env, "PLAYWRIGHT_CHROMIUM="+browserPath)
 	}
@@ -138,20 +139,26 @@ func TestScreenInAHeadlessBrowser(t *testing.T) {
 	}
 	t.Logf("browser flow:\n%s", out)
 
-	// The screen writes through the API only: both jobs it created are in the YAML.
+	// The screen writes through the API only: every job it created is in the YAML.
 	file, err := os.ReadFile(p.config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, job := range []string{"- name: pela-tela", "- name: do-agente"} {
+	for _, job := range []string{"- name: pela-tela", "- name: do-agente", "- name: env-proto", "__proto__"} {
 		if !strings.Contains(string(file), job) {
 			t.Errorf("the job file lacks %q:\n%s", job, file)
 		}
 	}
 
-	p.signal()
-	if code := p.exit(10 * time.Second); code != 0 {
+	// The screen asked for the shutdown: the service left by itself, after the running job finished.
+	if code := p.exit(15 * time.Second); code != 0 {
 		t.Fatalf("exit %d: %s", code, p.stderr.String())
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the running job did not finish during the shutdown: %v", err)
+	}
+	if !strings.Contains(p.stdout.String(), "shutdown requested through the API") {
+		t.Errorf("the shutdown did not come through the API:\n%s", p.stdout.String())
 	}
 	p.portClosed()
 }
@@ -178,6 +185,33 @@ func TestScreenWithCreationOff(t *testing.T) {
 		t.Fatalf("readonly flow: %v\n%s", err, out)
 	} else {
 		t.Logf("readonly flow:\n%s", out)
+	}
+
+	p.signal()
+	if code := p.exit(10 * time.Second); code != 0 {
+		t.Fatalf("exit %d: %s", code, p.stderr.String())
+	}
+	p.portClosed()
+}
+
+// TestShutdownErrorPaths covers the branches the screen cannot reach with a real shutdown: no answer
+// at all (a clear error), 503 stopping, and a cut after the API was already up.
+func TestShutdownErrorPaths(t *testing.T) {
+	requireIntegration(t)
+	module := playwright(t)
+	browserPath := chromium(t)
+	bin := buildScheduler(t)
+	p := started(t, bin, dailySeed)
+
+	cmd := exec.Command("node", filepath.Join("..", "scripts", "ui_e2e.cjs"))
+	cmd.Env = append(os.Environ(), "BASE=http://"+p.address, "NODE_PATH="+module, "SCENARIO=down")
+	if browserPath != "" {
+		cmd.Env = append(cmd.Env, "PLAYWRIGHT_CHROMIUM="+browserPath)
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("down flow: %v\n%s", err, out)
+	} else {
+		t.Logf("down flow:\n%s", out)
 	}
 
 	p.signal()

@@ -46,6 +46,7 @@ Instruções para quem altera este repositório. Comportamento para o usuário: 
 - A tela é embutida no binário (`internal/http/server/ui`, `go:embed`) e servida na raiz atrás do mesmo `guard`: sem build de frontend, sem CDN e sem dependência nova. (origem: cartão 401, 2026-12-08, Malka)
 - A CSP é `default-src 'self'`: nada de script ou estilo inline. O JS monta a tela com `createElement` e `textContent`; nome de job e saída nunca passam por `innerHTML`. (origem: cartão 401, 2026-12-08, Malka)
 - A tela fala só `/api/v1` e não grava o YAML por outro caminho. Polling: no máximo uma consulta por tela visível a cada 2 s. (origem: cartão 401, 2026-12-08, Malka)
+- O Desligar da tela usa `POST /api/v1/shutdown`, o mesmo caminho do primeiro sinal; depois do `202` ou de um `503 stopping` a tela entra num estado final, para o polling e não faz requisição nova. (origem: cartão 401, 2026-12-08, Malka)
 - O aceite da tela é `integration_suite/ui_flow_test.go`, com Chromium headless; sem Playwright o teste é pulado, nunca aprovado sem navegador. (origem: cartão 401, 2026-12-08, Frontend)
 
 ## Decisões

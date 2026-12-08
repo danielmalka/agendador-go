@@ -6,6 +6,7 @@
 import { $, state } from './core.js';
 import {
   loadStatus, openConfirm, closeConfirm, setPaused, submitJob,
+  openShutdownConfirm, closeShutdownConfirm, requestShutdown,
   loadRuns, loadOlderRuns, resetRuns, loadRun, loadLogs, loadOlderLogs, resetLogs,
 } from './views.js';
 
@@ -20,10 +21,12 @@ function showView(initial) {
     else link.removeAttribute('aria-current');
   }
   if (state.view !== 'home') closeConfirm(false);
+  if (state.view !== 'home') closeShutdownConfirm(false);
   if (!initial) $(VIEWS[state.view]).querySelector('h2').focus();
 }
 
 function loadView() {
+  if (state.shutdown) return;
   if (state.view === 'home') loadStatus();
   else if (state.view === 'run') loadRun();
   else if (state.view === 'logs') loadLogs();
@@ -34,15 +37,31 @@ function loadView() {
 }
 
 function route(initial = false) {
+  if (state.shutdown) return;
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   if (parts[0] === 'execucoes') {
-    state.view = parts[1] ? 'run' : 'runs';
-    state.runId = parts[1] ? decodeURIComponent(parts[1]) : null;
+    if (parts[1]) {
+      state.view = 'run';
+      try {
+        state.runId = decodeURIComponent(parts[1]);
+        state.runInvalid = false;
+      } catch {
+        // A malformed escape cannot name a run: show "not found" instead of breaking navigation.
+        state.runId = null;
+        state.runInvalid = true;
+      }
+    } else {
+      state.view = 'runs';
+      state.runId = null;
+      state.runInvalid = false;
+    }
   } else if (parts[0] === 'log') {
     state.view = 'logs';
+    state.runInvalid = false;
   } else {
     state.view = 'home';
     state.runId = null;
+    state.runInvalid = false;
   }
   showView(initial);
   loadView();
@@ -51,7 +70,7 @@ function route(initial = false) {
 let polling = false;
 
 async function poll() {
-  if (document.visibilityState !== 'visible' || state.busy || polling) return;
+  if (state.shutdown || document.visibilityState !== 'visible' || state.busy || polling) return;
   polling = true;
   try {
     if (state.view === 'home') await loadStatus({ silent: true });
@@ -78,15 +97,27 @@ function init() {
       closeConfirm(true);
     }
   });
+  $('shutdown-button').addEventListener('click', openShutdownConfirm);
+  $('shutdown-confirm-yes').addEventListener('click', requestShutdown);
+  $('shutdown-confirm-no').addEventListener('click', () => closeShutdownConfirm(true));
+  $('shutdown-confirm').addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeShutdownConfirm(true);
+    }
+  });
   $('job-form').addEventListener('submit', submitJob);
   $('runs-more').addEventListener('click', loadOlderRuns);
   $('runs-reset').addEventListener('click', resetRuns);
   $('logs-more').addEventListener('click', loadOlderLogs);
   $('logs-reset').addEventListener('click', resetLogs);
-  $('run-reload').addEventListener('click', () => loadRun());
+  $('run-reload').addEventListener('click', () => {
+    if (state.runInvalid) location.hash = '#/execucoes';
+    else loadRun();
+  });
   window.addEventListener('hashchange', () => route(false));
   route(true);
-  setInterval(poll, POLL_MS);
+  state.pollTimer = setInterval(poll, POLL_MS);
 }
 
 init();
