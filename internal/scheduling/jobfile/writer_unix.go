@@ -42,7 +42,7 @@ func readVersion(path string) (version, error) {
 	if stat.Nlink > 1 {
 		return version{}, fmt.Errorf("%w: %s has %d hard links", scheduling.ErrUnsupportedEdit, path, stat.Nlink)
 	}
-	if err := refuseACL(path); err != nil {
+	if err := refuseACL(f); err != nil {
 		return version{}, err
 	}
 	data, err := io.ReadAll(f)

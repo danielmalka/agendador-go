@@ -106,7 +106,6 @@ type Result struct {
 	Stdout   string
 	Stderr   string
 	// StdoutTruncated and StderrTruncated report that the stream exceeded the runner's limit.
-	// Part of the Event contract for the run history (card 401, slice 3); no runner sets them yet.
 	StdoutTruncated bool
 	StderrTruncated bool
 }

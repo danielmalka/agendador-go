@@ -15,6 +15,7 @@ import (
 
 	"github.com/danielmalka/agendador-go/config"
 	"github.com/danielmalka/agendador-go/internal/scheduling"
+	"github.com/danielmalka/agendador-go/internal/scheduling/history"
 	"github.com/danielmalka/agendador-go/internal/scheduling/jobfile"
 	"github.com/danielmalka/agendador-go/internal/scheduling/process"
 	"github.com/danielmalka/agendador-go/internal/scheduling/trigger"
@@ -57,13 +58,13 @@ func run(ctx, forceCtx context.Context, args []string, stdout, stderr io.Writer)
 		return err
 	}
 
-	logger := slog.New(slog.NewTextHandler(stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
-	obs := newLogObserver(logger)
+	out := newObservation(stdout, cfg.LogLevel)
+	logger := out.logger
 	uc := scheduling.NewService(
 		jobfile.NewLoader(trigger.NewValidator()),
 		process.NewRunner(process.DefaultMaxOutput),
-		trigger.NewScheduler(obs),
-		obs,
+		trigger.NewScheduler(out.observer),
+		out.observer,
 	)
 	if err := uc.Start(ctx, cfg.JobsPath); err != nil {
 		return err
@@ -74,6 +75,27 @@ func run(ctx, forceCtx context.Context, args []string, stdout, stderr io.Writer)
 	stopCtx, cancel := context.WithTimeout(forceCtx, cfg.ShutdownTimeout)
 	defer cancel()
 	return uc.Stop(stopCtx)
+}
+
+// observation is where events and log lines go: the log on stdout, and an in-memory history of both
+// for the web screen to read (card 401, slice 4).
+type observation struct {
+	logger   *slog.Logger
+	observer scheduling.Observer
+	runs     *history.Store
+	log      *history.Log
+}
+
+func newObservation(stdout io.Writer, level slog.Level) observation {
+	runs, serviceLog := history.NewStore(), history.NewLog()
+	written := slog.NewTextHandler(stdout, &slog.HandlerOptions{Level: level})
+	logger := slog.New(slog.NewMultiHandler(written, serviceLog.Handler(level)))
+	logged := newLogObserver(logger)
+	observer := scheduling.ObserverFunc(func(ctx context.Context, e scheduling.Event) {
+		runs.Observe(ctx, e) // first: a failure while logging must not lose the result
+		logged.Observe(ctx, e)
+	})
+	return observation{logger: logger, observer: observer, runs: runs, log: serviceLog}
 }
 
 func newLogObserver(logger *slog.Logger) scheduling.Observer {

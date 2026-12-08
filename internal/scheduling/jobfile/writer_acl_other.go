@@ -2,5 +2,7 @@
 
 package jobfile
 
+import "os"
+
 // refuseACL does nothing on macOS: its ACLs are not read by this adapter.
-func refuseACL(string) error { return nil }
+func refuseACL(*os.File) error { return nil }
