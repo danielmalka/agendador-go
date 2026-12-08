@@ -17,14 +17,15 @@ Agendador de tarefas em Go. Lê um arquivo YAML com a lista de jobs e executa ca
 6. [Expressões de schedule](#expressões-de-schedule)
 7. [Comportamento em execução](#comportamento-em-execução)
 8. [API local](#api-local)
-9. [Publicação no arquivo de jobs](#publicação-no-arquivo-de-jobs)
-10. [Shutdown](#shutdown)
-11. [Logs](#logs)
-12. [Rodando como serviço](#rodando-como-serviço)
-13. [Segurança](#segurança)
-14. [Arquitetura](#arquitetura)
-15. [Desenvolvimento](#desenvolvimento)
-16. [Limitações e fora de escopo](#limitações-e-fora-de-escopo)
+9. [Interface web](#interface-web)
+10. [Publicação no arquivo de jobs](#publicação-no-arquivo-de-jobs)
+11. [Shutdown](#shutdown)
+12. [Logs](#logs)
+13. [Rodando como serviço](#rodando-como-serviço)
+14. [Segurança](#segurança)
+15. [Arquitetura](#arquitetura)
+16. [Desenvolvimento](#desenvolvimento)
+17. [Limitações e fora de escopo](#limitações-e-fora-de-escopo)
 
 ## Requisitos
 
@@ -68,6 +69,8 @@ go run ./cmd/scheduler -config configs/jobs.yml
 | `-web-port` | `8899` | Porta da [API local](#api-local) em `127.0.0.1`. `0` desliga: o agendador só lê o YAML e não guarda histórico. Fora de `0`-`65535`: `usage: -web-port must be between 0 (off) and 65535`. |
 
 Com a API ligada (o padrão), a porta precisa estar livre e nenhum outro agendador pode estar publicando no mesmo arquivo de jobs; senão ele encerra com erro antes de disparar qualquer job. Se o arquivo não pode ser substituído (veja [Publicação](#publicação-no-arquivo-de-jobs)), o agendador sobe assim mesmo, só com a criação de jobs desligada. Quem só quer o agendador, como antes, usa `-web-port 0`.
+
+Com a API ligada, a tela abre em `http://127.0.0.1:8899/` na mesma máquina (veja [Interface web](#interface-web)).
 
 Não há outras flags. O processo roda em primeiro plano até receber `SIGINT` ou `SIGTERM`.
 
@@ -337,7 +340,7 @@ Escreva sempre a expressão entre aspas no YAML (`"*/5 * * * *"`), pois `*` e `@
 
 ## API local
 
-A mesma API serve a tela (que ainda não existe) e um agente rodando na mesma máquina. Ela escuta **somente** em `127.0.0.1`, sem login: quem consegue abrir a porta cria jobs e, portanto, executa comandos com o usuário do agendador (veja [Segurança](#segurança)).
+A mesma API serve a tela embutida e um agente rodando na mesma máquina. Ela escuta **somente** em `127.0.0.1`, sem login: quem consegue abrir a porta cria jobs e, portanto, executa comandos com o usuário do agendador (veja [Segurança](#segurança)).
 
 Regras de toda requisição:
 
@@ -392,6 +395,28 @@ Todo erro tem `code`, `message` e `request_id` (que aparece no log nas falhas do
 | 500 | `internal` |
 
 As mensagens são textos fixos: caminhos e trechos da entrada ficam só no log. No `error` de uma execução aparecem apenas o código de saída, o sinal, o timeout ou o cancelamento; o resto vira um aviso para olhar o log. Algumas respostas do servidor HTTP do Go não seguem esse formato: a recusa antes da API (cabeçalho acima de 16 KiB, `Host` ausente ou malformado) e o redirect `307` do `ServeMux` para um caminho com `//` (corpo em HTML, ou vazio).
+
+## Interface web
+
+Com a API ligada, abra `http://127.0.0.1:8899/` no navegador da mesma máquina. A tela vem embutida no binário (`internal/http/server/ui`, `go:embed`): não há build de frontend, dependência de CDN nem arquivo para instalar. Ela usa o mesmo `/api/v1` de um agente local (veja [API local](#api-local)), então não existe um segundo caminho para o YAML.
+
+A tela fica atrás do mesmo guard da API: `Host` exato, `Content-Security-Policy` com `default-src 'self'`, `nosniff` e `private, no-store`. Não há script nem estilo inline; os assets são `/app.js`, `/styles.css` e `/favicon.svg`.
+
+| Tela | O que mostra |
+|---|---|
+| **Início** (`#/`) | Estado (ativo, pausado ou encerrando), número de jobs, criação ligada/desligada e o botão de pausar/retomar. A pausa pede confirmação e avisa que vale só até o serviço reiniciar. O formulário de novo job usa os mesmos campos do YAML (`name`, `schedule`, `type`, `command`, `args`, `env`, `timeout`, `workdir`, `interpreter`). |
+| **Execuções** (`#/execucoes`) | As execuções sem a saída; cada linha abre o detalhe com `stdout`, `stderr`, truncamento, exit code, duração e motivo. Uma execução em andamento aparece como tal e se completa sozinha. |
+| **Log do serviço** (`#/log`) | Os registros do log, com o aviso quando os mais antigos saíram do anel. |
+
+Detalhes de uso:
+
+- **Confirmação:** o formulário só mostra sucesso depois da resposta da API, nunca antes. Erro de validação aparece junto do campo (`field`), e `409 name_conflict` e `200` de job equivalente têm mensagens próprias.
+- **Criação desligada:** com `writable:false` (arquivo que não pode ser substituído), o formulário fica desabilitado com o motivo; pausar e consultar continuam.
+- **Estado `encerrando`:** a API não tem um campo para ele; a tela o mostra quando uma mutação responde `503 stopping`.
+- **Leitura e polling:** cada tela visível consulta no máximo uma vez a cada 2 s, e só com a aba visível. Nada é alterado por `GET`.
+- **Escape:** nome de job e saída passam por `textContent`; HTML e `<script>` aparecem como texto.
+- **Histórico:** as listas paginam por cursor. Um cursor expirado (`410`) e uma execução que saiu do histórico (`404`) mostram uma mensagem e a opção de recomeçar.
+- **Acessibilidade:** navegação por teclado, foco visível e rótulos em todos os campos. Em tela estreita, as tabelas viram blocos.
 
 ## Publicação no arquivo de jobs
 
@@ -533,7 +558,7 @@ O `docker stop` envia `SIGTERM` ao PID 1 e espera 10 s por padrão; para usar um
 
 ```
 cmd/scheduler                     composition root: sinais, logger, injeção das dependências e saída de eventos/erros
-internal/http/server              driver adapter HTTP: a API local /api/v1
+internal/http/server              driver adapter HTTP: a API local /api/v1 e a tela embutida (go:embed)
 config                            carregamento e validação das flags/configurações da CLI
 internal/scheduling               domínio: entidades (Job, Result, Event), erros sentinela, ports e service (UseCase)
 internal/scheduling/jobfile       driven adapter YAML das ports JobLoader e JobPublisher
@@ -580,10 +605,12 @@ O runner (`internal/scheduling/process`) não precisa mudar enquanto o novo tipo
 
 A suíte de integração compila o binário e o executa em portas livres do loopback. Os testes do executor (`internal/scheduling/process`) e da suíte de integração dependem de utilitários Unix (por exemplo, `sh`, `sleep`, `echo`) e dos recursos de process group; não rodam em Windows.
 
+O aceite da tela (`integration_suite/ui_flow_test.go`) dirige um Chromium headless pelo Playwright, sempre com `headless: true` (não há servidor X). Ele usa o módulo `playwright` que estiver no `NODE_PATH` ou no cache do `npx`, e um navegador do cache `~/.cache/ms-playwright`; sem isso, o teste é pulado com o motivo no lugar de aprovar a tela sem navegador. Nada disso é dependência do binário: a tela em si é HTML, CSS e JS embutidos.
+
 ## Limitações e fora de escopo
 
 - Sem hot reload: alterar o YAML à mão exige reiniciar o agendador (só os jobs criados pela API entram na hora).
-- A API não edita nem remove jobs, não dispara um job na hora, não tem login e só atende `127.0.0.1`. A tela web ainda não existe.
+- A API não edita nem remove jobs, não dispara um job na hora, não tem login e só atende `127.0.0.1`. A tela não tem botão para desligar o serviço.
 - Sem retry automático de jobs que falharam.
 - Sem metrics.
 - Sem persistência: o histórico de execuções e de log fica só em memória, e triggers perdidos enquanto o agendador estava parado não são recuperados.

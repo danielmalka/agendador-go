@@ -40,6 +40,13 @@ Instruções para quem altera este repositório. Comportamento para o usuário: 
 - Encerramento: `CloseAdmission` primeiro (espera um commit em andamento), depois `Stop` e o fechamento HTTP em paralelo no mesmo prazo. (origem: cartão 401, 2026-12-07, Malka)
 - Teste nunca usa a porta 8899: passe `-web-port 0` ou uma porta livre. (origem: cartão 401, 2026-12-07, Backend)
 
+## Interface web
+
+- A tela é embutida no binário (`internal/http/server/ui`, `go:embed`) e servida na raiz atrás do mesmo `guard`: sem build de frontend, sem CDN e sem dependência nova. (origem: cartão 401, 2026-12-08, Malka)
+- A CSP é `default-src 'self'`: nada de script ou estilo inline. O JS monta a tela com `createElement` e `textContent`; nome de job e saída nunca passam por `innerHTML`. (origem: cartão 401, 2026-12-08, Malka)
+- A tela fala só `/api/v1` e não grava o YAML por outro caminho. Polling: no máximo uma consulta por tela visível a cada 2 s. (origem: cartão 401, 2026-12-08, Malka)
+- O aceite da tela é `integration_suite/ui_flow_test.go`, com Chromium headless; sem Playwright o teste é pulado, nunca aprovado sem navegador. (origem: cartão 401, 2026-12-08, Frontend)
+
 ## Decisões
 
 - Uso local na máquina do dono, sem senha nem login: não adicione autenticação, e o agendador não recusa nem avisa quando roda como `root`. O risco (qualquer usuário local cria jobs com os privilégios do serviço) fica documentado no README. (origem: cartão 401, 2026-12-07, Malka)
