@@ -2,7 +2,7 @@
 
 Agendador de tarefas em Go. Lê um arquivo YAML com a lista de jobs e executa cada um conforme sua expressão cron: scripts Python, CLIs ou qualquer executável com argumentos de linha de comando.
 
-- Um único binário, sem banco de dados. Por padrão ele também abre uma [API local](#api-local) em `127.0.0.1:8899` para criar jobs, pausar e consultar execuções; `-web-port 0` desliga. A tela web ainda não existe.
+- Um único binário, sem banco de dados. Por padrão ele também abre uma [API local](#api-local) em `127.0.0.1:8899` para criar jobs, pausar, consultar execuções e desligar o serviço, com uma [tela web](#interface-web) em `http://127.0.0.1:8899/`; `-web-port 0` desliga a API e a tela.
 - Os comandos são executados diretamente via `os/exec`, **nunca por um shell**.
 - Cada job roda em seu próprio *process group* (Unix), então um timeout ou um shutdown mata também os processos filhos e netos.
 - Se uma execução ainda está em andamento quando chega o próximo trigger do mesmo job, o novo trigger é pulado.
@@ -78,8 +78,8 @@ Não há outras flags. O processo roda em primeiro plano até receber `SIGINT` o
 
 | Código | Quando |
 |---|---|
-| `0` | Shutdown por sinal em que todos os jobs em execução (e requisições da API) terminaram dentro do `-shutdown-timeout`; ou `-h`/`-help`, que imprime só o usage, sem a linha `error:`. |
-| `1` | Qualquer erro: flag inválida, YAML inválido, schedule inválido, `-shutdown-timeout` esgotado com jobs ou requisições ainda em andamento, ou segundo sinal; com a API ligada, também porta ocupada, arquivo de jobs em uso por outro agendador, falha do servidor HTTP e publicação incerta. A mensagem vai para o stderr com o prefixo `error:`. |
+| `0` | Shutdown por sinal, ou pedido pela API (`POST /api/v1/shutdown`), em que todos os jobs em execução (e requisições da API) terminaram dentro do `-shutdown-timeout`; ou `-h`/`-help`, que imprime só o usage, sem a linha `error:`. |
+| `1` | Qualquer erro: flag inválida, YAML inválido, schedule inválido, `-shutdown-timeout` esgotado com jobs ou requisições ainda em andamento, ou segundo sinal (depois de um desligamento pedido pela API, o primeiro sinal já vale como segundo); com a API ligada, também porta ocupada, arquivo de jobs em uso por outro agendador, falha do servidor HTTP e publicação incerta. A mensagem vai para o stderr com o prefixo `error:`. |
 
 ## How To
 
@@ -225,6 +225,7 @@ Se você tiver jobs longos que precisam de mais que os `30s` padrão para finali
 
 - Enviar um **1º sinal** (`Ctrl+C` ou `SIGTERM`) interrompe novos disparos e aguarda os jobs em andamento até `2m`.
 - Enviar um **2º sinal** aborta a espera imediatamente, mata os jobs em execução e encerra com código `1`.
+- `POST /api/v1/shutdown` ([API local](#api-local)) vale como o 1º sinal: o sinal seguinte já é o 2º.
 
 ### 10. Validação automática na inicialização
 
@@ -353,6 +354,7 @@ Regras de toda requisição:
 | `POST /jobs` | `201 {"name":"...","published":true}`; `200` com o mesmo corpo se um job equivalente já existe. Corpo: os campos do [YAML](#referência-do-yaml). |
 | `GET /scheduler` | `200 {"paused":false,"jobs":2,"writable":true}`. `writable` é `false` quando a criação está desligada desde a subida; no mais, é o resultado do último uso do arquivo, não uma nova conferência. |
 | `PUT /scheduler/pause` | `{"paused":true}` pausa, `{"paused":false}` retoma; `200` com o mesmo corpo. |
+| `POST /shutdown` | `202 {"stopping":true}`, e então o serviço [se encerra](#shutdown) como no primeiro Ctrl+C. Sem corpo ou `{}`; os mesmos cabeçalhos das outras alterações, `Content-Type` inclusive. |
 | `GET /runs` | Execuções, início mais recente primeiro, sem a saída: `id`, `job`, `state` (`running`, `finished`, `failed`, `panicked`), `started_at`, `ended_at`, `duration_ms`, `exit_code`, `error`. |
 | `GET /runs/{id}` | O mesmo, mais `stdout`, `stderr`, `stdout_truncated`, `stderr_truncated`. Em andamento, os campos finais são `null`. |
 | `GET /logs` | Log do serviço, mais recente primeiro: `id`, `time`, `level`, `message`, `attributes`, `truncated`; `dropped` avisa que registros antigos já saíram. |
@@ -368,12 +370,15 @@ change() { curl -sS -H "Origin: $BASE" -H 'X-Local-Request: 1' -H 'Content-Type:
 change -d '{"name":"lembrete","schedule":"@hourly","type":"command","command":"echo","args":["ok"]}' $BASE/api/v1/jobs
 change -X PUT -d '{"paused":true}'  $BASE/api/v1/scheduler/pause
 change -X PUT -d '{"paused":false}' $BASE/api/v1/scheduler/pause
+change -X POST $BASE/api/v1/shutdown   # encerra o serviço
 curl -sS $BASE/api/v1/scheduler
 curl -sS "$BASE/api/v1/runs?limit=10"
 curl -sS $BASE/api/v1/logs
 ```
 
 Se a resposta de uma criação se perder, repita o mesmo pedido: ele responde `200` se o job já foi publicado.
+
+Depois do `202` do desligamento a porta fecha. Repetir o pedido não acelera nem corta nada: se o servidor ainda o atender, responde `503 stopping` (chamadas simultâneas podem receber `202`); o normal é a conexão ser recusada ou encerrada sem resposta, o que o cliente deve tratar como "já está desligando".
 
 Todo erro tem `code`, `message` e `request_id` (que aparece no log nas falhas do serviço); `invalid_job` traz também `field`:
 
@@ -437,6 +442,8 @@ Encerrar o processo para o agendador e a API juntos.
 1. **Primeiro sinal** (`SIGINT` ou `SIGTERM`): o agendador deixa de admitir execuções (de forma definitiva: não há como retomar), para de disparar novos jobs e espera os que estão rodando terminarem, por até `-shutdown-timeout`. Com a API ligada, no mesmo instante ela recusa alterações (`503 stopping`; uma gravação já em andamento termina antes), fecha a porta e espera, no mesmo prazo, as respostas em andamento.
 2. **Se o prazo esgotar**: os jobs ainda ativos são mortos (`SIGKILL` no process group inteiro, filhos e netos incluídos) e o agendador sai com código `1`.
 3. **Segundo sinal**: aborta a espera na hora, corta as conexões, mata os jobs em execução e sai com código `1`. Os jobs rodam em process groups próprios e não recebem o Ctrl+C do terminal; por isso o agendador os mata explicitamente em vez de deixar o processo morrer e orfanar os filhos.
+
+**Pela API:** `POST /api/v1/shutdown` responde `202` e segue o mesmo caminho do primeiro sinal, com o mesmo prazo e os mesmos códigos de saída. Um `SIGINT` ou `SIGTERM` depois dele já vale como segundo sinal. Não há como religar pela API: o processo termina. Com `-web-port 0`, não há API.
 
 Se todos os jobs (e requisições) terminarem dentro do prazo, o exit code é `0`. Uma conexão aberta sem nenhuma requisição pode segurar o encerramento por alguns segundos.
 
@@ -502,6 +509,8 @@ sudo systemctl enable --now agendador
 journalctl -u agendador -f
 ```
 
+Com `Restart=on-failure`, um desligamento pedido pela API que termina com `0` deixa o serviço parado (religue com `systemctl start agendador`); se o prazo estourar, o código é `1` e o systemd sobe o serviço de novo.
+
 A opção mais restrita é o arquivo continuar sendo do `root`, somente leitura para o usuário do serviço (`root:agendador`, `640`): o agendador sobe com a [criação de jobs desligada](#publicação-no-arquivo-de-jobs), ou sem API nenhuma com `-web-port 0`.
 
 ### Docker
@@ -547,7 +556,7 @@ O `docker stop` envia `SIGTERM` ao PID 1 e espera 10 s por padrão; para usar um
 ## Segurança
 
 - **O YAML é confiável.** Quem pode editá-lo executa comandos arbitrários com as permissões do usuário que roda o agendador. Restrinja a escrita no arquivo (por exemplo, `chmod 640`) e no diretório dele e dos scripts.
-- **A API local vem ligada e não tem login.** Qualquer processo ou usuário da máquina que alcance `127.0.0.1:8899` cria jobs, ou seja, executa comandos como o usuário do agendador, e lê saídas e log. Em máquina compartilhada, ou se o agendador roda como `root`, use `-web-port 0`.
+- **A API local vem ligada e não tem login.** Qualquer processo ou usuário da máquina que alcance `127.0.0.1:8899` cria jobs, ou seja, executa comandos como o usuário do agendador, lê saídas e log e desliga o serviço. Em máquina compartilhada, ou se o agendador roda como `root`, use `-web-port 0`.
 - Os jobs rodam com o mesmo usuário do agendador: com a API ligada, um job pode alterar o arquivo de jobs e chamar a API.
 - A API se protege de páginas web (Host exato contra DNS rebinding; `Origin` e `X-Local-Request` nas alterações; sem CORS), não de quem já roda código na máquina. Não a exponha por proxy, túnel ou compartilhamento de porta.
 - Rode o agendador com um usuário sem privilégios, nunca como root sem necessidade.
@@ -610,7 +619,7 @@ O aceite da tela (`integration_suite/ui_flow_test.go`) dirige um Chromium headle
 ## Limitações e fora de escopo
 
 - Sem hot reload: alterar o YAML à mão exige reiniciar o agendador (só os jobs criados pela API entram na hora).
-- A API não edita nem remove jobs, não dispara um job na hora, não tem login e só atende `127.0.0.1`. A tela não tem botão para desligar o serviço.
+- A API não edita nem remove jobs, não dispara um job na hora, não tem login e só atende `127.0.0.1`. A tela ainda não tem botão para desligar o serviço (a API tem a operação).
 - Sem retry automático de jobs que falharam.
 - Sem metrics.
 - Sem persistência: o histórico de execuções e de log fica só em memória, e triggers perdidos enquanto o agendador estava parado não são recuperados.

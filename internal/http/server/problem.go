@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/danielmalka/agendador-go/internal/scheduling"
 	"github.com/danielmalka/agendador-go/internal/scheduling/history"
@@ -123,6 +124,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 		status, body = http.StatusInternalServerError, []byte(`{"code":"internal","message":"Erro interno"}`)
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body))) // complete on the wire even if flushed early
 	w.WriteHeader(status)
 	_, _ = w.Write(body) // the client is gone; there is nobody left to tell
 }

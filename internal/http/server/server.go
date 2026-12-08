@@ -63,11 +63,15 @@ type Server struct {
 	mu      sync.Mutex // guards closing and the Add of changes
 	closing bool
 	changes sync.WaitGroup // changes being handled
+
+	shutdownRequested <-chan struct{}
+	askShutdown       func() // closes shutdownRequested, once
 }
 
 // New builds a Server.
 func New(cfg Config) *Server {
-	s := &Server{cfg: cfg}
+	requested := make(chan struct{})
+	s := &Server{cfg: cfg, shutdownRequested: requested, askShutdown: sync.OnceFunc(func() { close(requested) })}
 	s.http = &http.Server{
 		Handler:           s.guard(s.routes()),
 		ReadHeaderTimeout: readHeaderTimeout,
@@ -95,6 +99,7 @@ func (s *Server) routes() *http.ServeMux {
 	route(http.MethodPost, "/api/v1/jobs", s.change(s.createJob))
 	route(http.MethodGet, "/api/v1/scheduler", s.schedulerStatus)
 	route(http.MethodPut, "/api/v1/scheduler/pause", s.change(s.setPause))
+	route(http.MethodPost, "/api/v1/shutdown", s.change(s.requestShutdown))
 	route(http.MethodGet, "/api/v1/logs", s.listLog)
 	route(http.MethodGet, "/api/v1/runs", s.listRuns)
 	route(http.MethodGet, "/api/v1/runs/{id}", s.showRun)
