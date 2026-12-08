@@ -248,7 +248,7 @@ func TestStaticAssetsKeepTheHostGuardAndTheHeaders(t *testing.T) {
 
 	for _, path := range []string{"/", "/app.js", "/styles.css", "/favicon.svg"} {
 		res, body := getAs(t, p.address, path, p.address)
-		if res.StatusCode != 200 || body == "" {
+		if res.StatusCode != http.StatusOK || body == "" {
 			t.Fatalf("%s with the right Host: %d %q", path, res.StatusCode, body)
 		}
 		for header, want := range map[string]string{
@@ -262,7 +262,7 @@ func TestStaticAssetsKeepTheHostGuardAndTheHeaders(t *testing.T) {
 		}
 		// A name that merely resolves to the loopback is refused on the assets too.
 		res, body = getAs(t, p.address, path, "localhost:"+port)
-		if res.StatusCode != 403 || !strings.Contains(body, `"code":"invalid_host"`) {
+		if res.StatusCode != http.StatusForbidden || !strings.Contains(body, `"code":"invalid_host"`) {
 			t.Errorf("%s with a foreign Host: %d %s", path, res.StatusCode, body)
 		}
 	}
@@ -278,7 +278,7 @@ func TestStaticAssetsKeepTheHostGuardAndTheHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = res.Body.Close()
-	if res.StatusCode != 200 || res.Header.Get("Content-Length") == "" {
+	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Length") == "" {
 		t.Fatalf("HEAD / = %d length %q", res.StatusCode, res.Header.Get("Content-Length"))
 	}
 	post, err := http.NewRequest(http.MethodPost, "http://"+p.address+"/", strings.NewReader(""))
@@ -291,7 +291,7 @@ func TestStaticAssetsKeepTheHostGuardAndTheHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = res.Body.Close()
-	if res.StatusCode != 405 || res.Header.Get("Allow") != "GET, HEAD" {
+	if res.StatusCode != http.StatusMethodNotAllowed || res.Header.Get("Allow") != "GET, HEAD" {
 		t.Fatalf("POST / = %d Allow %q", res.StatusCode, res.Header.Get("Allow"))
 	}
 

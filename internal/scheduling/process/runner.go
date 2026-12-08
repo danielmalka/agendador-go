@@ -40,7 +40,7 @@ func (r *Runner) Run(ctx context.Context, j scheduling.Job) (scheduling.Result, 
 	}
 
 	bin, aa := j.Argv()
-	cmd := exec.CommandContext(ctx, bin, aa...)
+	cmd := exec.CommandContext(ctx, bin, aa...) //nolint:gosec // G204: the job command is the product; no shell, Argv is validated
 	cmd.Dir = j.WorkDir
 	cmd.Env = buildEnv(j.Env)
 	cmd.WaitDelay = waitDelay

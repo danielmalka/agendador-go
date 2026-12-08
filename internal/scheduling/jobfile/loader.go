@@ -46,11 +46,11 @@ type jobDTO struct {
 
 // Load reads path and returns the validated jobs.
 func (l *Loader) Load(ctx context.Context, path string) ([]scheduling.Job, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // G304: path comes from the operator's -config flag, not from request input
 	if err != nil {
 		return nil, fmt.Errorf("open config: %w", err)
 	}
-	defer f.Close()
+	defer f.Close() //nolint:errcheck // read-only file, nothing to lose on close
 	return l.parse(ctx, path, f)
 }
 

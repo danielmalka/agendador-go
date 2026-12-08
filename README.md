@@ -612,6 +612,7 @@ O runner (`internal/scheduling/process`) não precisa mudar enquanto o novo tipo
 | `make test/integration` | Roda `integration_suite/` com `-tags integration` e `AGENDADOR_INTEGRATION=1`. |
 | `make cover` | Gera `coverage.out` e **falha se o coverage total for menor que 80%**. |
 | `make vet` | `go vet -tags integration ./...`. |
+| `make lint` | `golangci-lint run ./...` (config em `.golangci.yml`). Pré-requisito: [golangci-lint v2](https://golangci-lint.run/) instalado no `PATH`; não é dependência do binário. |
 | `make run` | `go run ./cmd/scheduler -config configs/jobs.yml`. |
 
 A suíte de integração compila o binário e o executa em portas livres do loopback. Os testes do executor (`internal/scheduling/process`) e da suíte de integração dependem de utilitários Unix (por exemplo, `sh`, `sleep`, `echo`) e dos recursos de process group; não rodam em Windows.
@@ -621,7 +622,7 @@ O aceite da tela (`integration_suite/ui_flow_test.go`) dirige um Chromium headle
 ## Limitações e fora de escopo
 
 - Sem hot reload: alterar o YAML à mão exige reiniciar o agendador (só os jobs criados pela API entram na hora).
-- A API não edita nem remove jobs, não dispara um job na hora, não tem login e só atende `127.0.0.1`. A tela ainda não tem botão para desligar o serviço (a API tem a operação).
+- A API não edita nem remove jobs, não dispara um job na hora, não tem login e só atende `127.0.0.1`. A tela e a API desligam o serviço (botão Desligar e `POST /api/v1/shutdown`).
 - Sem retry automático de jobs que falharam.
 - Sem metrics.
 - Sem persistência: o histórico de execuções e de log fica só em memória, e triggers perdidos enquanto o agendador estava parado não são recuperados.

@@ -30,7 +30,7 @@ func port(l net.Listener) string { return strconv.Itoa(l.Addr().(*net.TCPAddr).P
 
 func askShutdown(t *testing.T, l net.Listener) {
 	t.Helper()
-	if status, body := agent(t, port(l), http.MethodPost, "/shutdown", ""); status != 202 || body != `{"stopping":true}` {
+	if status, body := agent(t, port(l), http.MethodPost, "/shutdown", ""); status != http.StatusAccepted || body != `{"stopping":true}` {
 		t.Fatalf("shutdown: %d %s", status, body)
 	}
 }
@@ -95,7 +95,7 @@ func TestSignalAlreadyThereIsNotTurnedIntoTheSecondOrder(t *testing.T) {
 		r.Header.Set("X-Local-Request", "1")
 		r.Header.Set("Content-Type", "application/json")
 		res, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(r)
-		if err != nil || res.StatusCode != 202 {
+		if err != nil || res.StatusCode != http.StatusAccepted {
 			t.Fatalf("%v %v", res, err)
 		}
 		_, _ = io.Copy(io.Discard, res.Body)

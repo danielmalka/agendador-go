@@ -138,7 +138,7 @@ func TestAppendKeepsEveryExistingByte(t *testing.T) {
 					t.Fatalf("existing bytes changed:\n%s", got)
 				}
 			}
-			if got, want := names(t, path), append(before, "new-1", "new-2"); !slices.Equal(got, want) {
+			if got, want := names(t, path), append(slices.Clone(before), "new-1", "new-2"); !slices.Equal(got, want) {
 				t.Fatalf("jobs = %v, want %v", got, want)
 			}
 			if strings.Contains(content, "\r\n") && strings.Contains(strings.ReplaceAll(read(t, path), "\r\n", ""), "\n") {

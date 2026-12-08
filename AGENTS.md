@@ -57,4 +57,4 @@ Instruções para quem altera este repositório. Comportamento para o usuário: 
 
 ## Comandos
 
-- `make test` (com `-race` quando há cgo e `gcc`), `make vet`, `make test/integration`, `make cover` (mínimo 80%), `make build`, `make run`. (origem: cartão 401, 2026-12-07, Malka)
+- `make test` (com `-race` quando há cgo e `gcc`), `make vet`, `make lint` (golangci-lint v2, config em `.golangci.yml`), `make test/integration`, `make cover` (mínimo 80%), `make build`, `make run`. (origem: cartão 401, 2026-12-07, Malka)

@@ -88,7 +88,8 @@ func TestLogRingPagesAndExpiry(t *testing.T) {
 		t.Fatalf("a new record must not shift an older page: %+v", second)
 	}
 
-	count, next, last := 0, "", ""
+	count, next := 0, ""
+	var last string
 	for {
 		p := entries(t, l, 100, next)
 		count += len(p.Items)

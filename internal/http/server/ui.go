@@ -45,6 +45,6 @@ func (s *Server) screen(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
-		_, _ = w.Write(data)
+		_, _ = w.Write(data) //nolint:gosec // G705: serves only static files embedded at build time, no request data
 	}
 }
