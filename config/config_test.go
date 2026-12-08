@@ -75,3 +75,23 @@ func TestLoadErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadWebPort(t *testing.T) {
+	for args, want := range map[string]int{"": DefaultWebPort, "-web-port=0": 0, "-web-port=65535": 65535} {
+		cfg, err := Load(strings.Fields(args), &bytes.Buffer{})
+		if err != nil || cfg.WebPort != want {
+			t.Errorf("%q: port %d, err %v", args, cfg.WebPort, err)
+		}
+	}
+	if DefaultWebPort != 8899 {
+		t.Errorf("default port = %d", DefaultWebPort)
+	}
+	for _, bad := range []string{"-web-port=-1", "-web-port=65536"} {
+		if _, err := Load([]string{bad}, &bytes.Buffer{}); !errors.Is(err, ErrInvalidWebPort) {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+	if _, err := Load([]string{"-web-port=x"}, &bytes.Buffer{}); err == nil {
+		t.Error("a non-number port must fail")
+	}
+}

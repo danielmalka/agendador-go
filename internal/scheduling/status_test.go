@@ -85,3 +85,19 @@ func TestValidationErrorsNameTheirField(t *testing.T) {
 		t.Errorf("unrelated error has field %q", got)
 	}
 }
+
+func TestNothingChangesAfterAdmissionIsClosed(t *testing.T) {
+	publisher := &mock.Publisher{}
+	h := publishingService(t, publisher)
+	h.uc.CloseAdmission()
+	h.fire("seed")
+	if _, err := h.publish(newJob("late")); !errors.Is(err, scheduling.ErrStopping) {
+		t.Fatalf("publish: %v", err)
+	}
+	if err := h.uc.SetPaused(context.Background(), true); !errors.Is(err, scheduling.ErrStopping) {
+		t.Fatalf("pause: %v", err)
+	}
+	if len(h.runner.Ran()) != 0 || len(publisher.Staged) != 0 {
+		t.Fatalf("ran %v, staged %v", h.runner.Ran(), publisher.Staged)
+	}
+}

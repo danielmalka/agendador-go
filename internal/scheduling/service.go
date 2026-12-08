@@ -87,6 +87,11 @@ func (s *service) Start(ctx context.Context, configPath string) error {
 	return nil
 }
 
+// CloseAdmission implements UseCase.
+func (s *service) CloseAdmission() {
+	s.admission.close()
+}
+
 // Stop closes admission, halts new triggers and waits for running jobs until ctx is done.
 func (s *service) Stop(ctx context.Context) error {
 	s.admission.close()

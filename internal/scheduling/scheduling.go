@@ -175,6 +175,9 @@ func (f ObserverFunc) Observe(ctx context.Context, e Event) {
 // UseCase defines the job scheduling application operations.
 type UseCase interface {
 	Start(ctx context.Context, configPath string) error
+	// CloseAdmission refuses, for good, every later run, pause and publication. It returns after a
+	// publication being committed, so nothing changes once it has returned. Stop does it too.
+	CloseAdmission()
 	// Stop closes admission for good and waits for running jobs until ctx is done.
 	Stop(ctx context.Context) error
 	// SetPaused pauses or resumes admission. Repeating the current state does nothing; once Stop was
