@@ -129,6 +129,8 @@ const (
 	EventJobSkipped EventKind = "job_skipped"
 	// EventJobPanicked signals that a job run panicked and was recovered.
 	EventJobPanicked EventKind = "job_panicked"
+	// EventSchedulerDegraded signals that a publication ended uncertain and the shutdown began.
+	EventSchedulerDegraded EventKind = "scheduler_degraded"
 )
 
 // Event carries a scheduling lifecycle event or asynchronous job error to the entrypoint.
@@ -173,6 +175,13 @@ type UseCase interface {
 	// reserved its job before the pause is already a run and may only then start its process.
 	SetPaused(ctx context.Context, paused bool) error
 	State(ctx context.Context) State
+	// Publish adds j to the job file and to the running schedule. created is false when an equivalent
+	// job is already applied. It never overwrites a job, never runs it at once, and works while paused.
+	// ctx can cancel only until the file starts being replaced.
+	Publish(ctx context.Context, j Job) (created bool, err error)
+	// Degraded is closed when a publication ends uncertain. Admission is then closed for good and the
+	// caller must finish the shutdown with Stop.
+	Degraded() <-chan struct{}
 }
 
 // JobLoader reads and validates job definitions.

@@ -83,3 +83,68 @@ func TestScheduleValidatorFuncPassesTheScheduleThrough(t *testing.T) {
 		t.Fatalf("schedule = %q, err = %v", got, err)
 	}
 }
+
+func TestValidateNewRefusesWhatCannotBeRunOrStoredSafely(t *testing.T) {
+	good := validJob()
+	good.Args = []string{"-c", "line one\nline two\t#"}
+	good.Env = map[string]string{"A_B": "x=y\nz"}
+	if err := good.ValidateNew(); err != nil {
+		t.Fatalf("multi-line arguments and values are legitimate: %v", err)
+	}
+	for name, mutate := range map[string]func(*Job){
+		"empty name":              func(j *Job) { j.Name = "" },
+		"blank name":              func(j *Job) { j.Name = "   " },
+		"padded name":             func(j *Job) { j.Name = "a " },
+		"newline in name":         func(j *Job) { j.Name = "a\nb" },
+		"invalid utf-8 in name":   func(j *Job) { j.Name = "a\xff" },
+		"line separator in name":  func(j *Job) { j.Name = "a b" },
+		"empty schedule":          func(j *Job) { j.Schedule = "" },
+		"newline in schedule":     func(j *Job) { j.Schedule = "* * *\n* *" },
+		"empty command":           func(j *Job) { j.Command = "" },
+		"nul in command":          func(j *Job) { j.Command = "echo\x00" },
+		"unknown type":            func(j *Job) { j.Type = "shell" },
+		"negative timeout":        func(j *Job) { j.Timeout = -time.Second },
+		"nul in argument":         func(j *Job) { j.Args = []string{"a\x00"} },
+		"invalid utf-8 argument":  func(j *Job) { j.Args = []string{"\xff"} },
+		"newline in interpreter":  func(j *Job) { j.Interpreter = "py\nthon" },
+		"newline in workdir":      func(j *Job) { j.WorkDir = "/tmp\n" },
+		"empty env key":           func(j *Job) { j.Env = map[string]string{"": "x"} },
+		"equals sign in env key":  func(j *Job) { j.Env = map[string]string{"A=B": "x"} },
+		"newline in env key":      func(j *Job) { j.Env = map[string]string{"A\nB": "x"} },
+		"nul in env value":        func(j *Job) { j.Env = map[string]string{"A": "\x00"} },
+		"invalid utf-8 env value": func(j *Job) { j.Env = map[string]string{"A": "\xff"} },
+	} {
+		j := validJob()
+		mutate(&j)
+		if err := j.ValidateNew(); !errors.Is(err, ErrInvalidJob) {
+			t.Errorf("%s: err = %v, want ErrInvalidJob", name, err)
+		}
+	}
+}
+
+func TestEquivalentNormalizesDefaultsAndNothingElse(t *testing.T) {
+	python := Job{Name: "n", Schedule: "@daily", Type: TypePython, Command: "s.py"}
+	same := python
+	same.Interpreter, same.Args, same.Env = DefaultPythonInterpreter, []string{}, map[string]string{}
+	if !python.Equivalent(same) || !same.Equivalent(python) {
+		t.Fatal("default interpreter and empty collections are the same job")
+	}
+	// Every field of Job must tell two jobs apart: a field added later has to be compared too.
+	fields := reflect.TypeOf(python)
+	for i := range fields.NumField() {
+		other := python
+		switch v := reflect.ValueOf(&other).Elem().Field(i); v.Interface().(type) {
+		case []string:
+			v.Set(reflect.ValueOf([]string{"x"}))
+		case map[string]string:
+			v.Set(reflect.ValueOf(map[string]string{"x": "y"}))
+		case time.Duration:
+			v.Set(reflect.ValueOf(time.Second))
+		default:
+			v.SetString(v.String() + "x")
+		}
+		if python.Equivalent(other) {
+			t.Errorf("field %s is not compared", fields.Field(i).Name)
+		}
+	}
+}
