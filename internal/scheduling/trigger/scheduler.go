@@ -3,6 +3,7 @@ package trigger
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -21,8 +22,8 @@ var parser = cron.NewParser(
 // v3.0.1 panics on a TZ= or CRON_TZ= prefix with no expression, and a schedule can come from outside.
 func parseSchedule(s scheduling.Schedule) (schedule cron.Schedule, err error) {
 	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("malformed expression %q (parser: %v)", s, r)
+		if recover() != nil {
+			err = errors.New("the cron parser cannot read it; a TZ= or CRON_TZ= prefix needs a schedule after it")
 		}
 	}()
 	return parser.Parse(string(s))
