@@ -3,6 +3,7 @@ package jobfile
 import (
 	"encoding/binary"
 	"errors"
+	"os"
 	"syscall"
 	"testing"
 
@@ -36,5 +37,30 @@ func TestFileWithACLIsNotReplaced(t *testing.T) {
 			_ = w.Close()
 		}
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// The ACL check must describe the file that is being read, not whatever the path names by then.
+func TestACLIsReadFromTheOpenFile(t *testing.T) {
+	for _, openedHasACL := range []bool{true, false} {
+		opened, swappedIn := writeYAML(t, seed), writeYAML(t, seed)
+		withACL := swappedIn
+		if openedHasACL {
+			withACL = opened
+		}
+		if err := syscall.Setxattr(withACL, "system.posix_acl_access", posixACL(), 0); err != nil {
+			t.Skipf("no ACL support here: %v", err)
+		}
+		f, err := os.Open(opened)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := os.Rename(swappedIn, opened); err != nil {
+			t.Fatal(err)
+		}
+		if err := refuseACL(f); errors.Is(err, scheduling.ErrUnsupportedEdit) != openedHasACL {
+			t.Fatalf("opened file has ACL = %v: err = %v", openedHasACL, err)
+		}
 	}
 }
