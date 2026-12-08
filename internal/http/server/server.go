@@ -98,7 +98,8 @@ func (s *Server) routes() *http.ServeMux {
 	route(http.MethodGet, "/api/v1/logs", s.listLog)
 	route(http.MethodGet, "/api/v1/runs", s.listRuns)
 	route(http.MethodGet, "/api/v1/runs/{id}", s.showRun)
-	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { writeProblem(w, problemNotFound) })
+	// The embedded screen answers "/" and its assets; unknown paths keep the API 404.
+	mux.HandleFunc("/", s.screen)
 	return mux
 }
 

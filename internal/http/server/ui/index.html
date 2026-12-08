@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agendador</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<a class="skip" href="#conteudo">Pular para o conteúdo</a>
+<header class="top">
+  <h1>Agendador</h1>
+  <nav aria-label="Seções da interface">
+    <a href="#/" data-route="home">Início</a>
+    <a href="#/execucoes" data-route="runs">Execuções</a>
+    <a href="#/log" data-route="logs">Log do serviço</a>
+  </nav>
+</header>
+
+<main id="conteudo">
+  <p id="announcer" class="sr-only" role="status" aria-live="polite"></p>
+
+  <section id="view-home" aria-labelledby="home-title">
+    <h2 id="home-title" tabindex="-1">Serviço</h2>
+    <div class="card">
+      <dl class="status">
+        <div><dt>Estado</dt><dd><span id="status-state" class="badge">carregando</span></dd></div>
+        <div><dt>Jobs no arquivo</dt><dd id="status-jobs">—</dd></div>
+        <div><dt>Criação de jobs</dt><dd id="status-writable">—</dd></div>
+      </dl>
+      <p id="stopping-note" class="note" hidden>O serviço está encerrando: as alterações estão desligadas. As telas continuam legíveis.</p>
+      <p id="status-problem" class="problem" role="alert" hidden></p>
+      <div class="actions">
+        <button id="pause-button" type="button">Pausar</button>
+      </div>
+      <div id="pause-confirm" class="confirm" role="group" aria-labelledby="pause-confirm-title" aria-describedby="pause-confirm-note" hidden>
+        <h3 id="pause-confirm-title">Pausar o serviço?</h3>
+        <p id="pause-confirm-note">A pausa vale só até o serviço reiniciar: ao subir de novo, ele volta ativo. As execuções já iniciadas terminam.</p>
+        <div class="actions">
+          <button id="pause-confirm-yes" type="button">Confirmar pausa</button>
+          <button id="pause-confirm-no" type="button">Cancelar</button>
+        </div>
+      </div>
+    </div>
+
+    <h2 id="new-job-title">Novo job</h2>
+    <p id="writable-note" class="note" hidden>A criação de jobs está desligada porque o arquivo de jobs não pode ser substituído. O motivo está no log da subida.</p>
+    <form id="job-form" novalidate aria-labelledby="new-job-title">
+      <p id="form-problem" class="problem" role="alert" hidden></p>
+      <div class="grid">
+        <div class="field">
+          <label for="job-name">Nome</label>
+          <p class="hint" id="hint-name">Único no arquivo, sem espaço nas pontas.</p>
+          <input id="job-name" name="name" type="text" autocomplete="off" required aria-describedby="hint-name error-name">
+          <p class="field-error" id="error-name" hidden></p>
+        </div>
+        <div class="field">
+          <label for="job-schedule">Agendamento</label>
+          <p class="hint" id="hint-schedule">Ex.: <code>@hourly</code>, <code>@every 30s</code>, <code>0 9 * * 1-5</code>.</p>
+          <input id="job-schedule" name="schedule" type="text" autocomplete="off" required placeholder="@hourly" aria-describedby="hint-schedule error-schedule">
+          <p class="field-error" id="error-schedule" hidden></p>
+        </div>
+        <div class="field">
+          <label for="job-type">Tipo</label>
+          <p class="hint" id="hint-type"><code>command</code> executa o comando; <code>python</code> roda o script.</p>
+          <select id="job-type" name="type" aria-describedby="hint-type error-type">
+            <option value="command">command</option>
+            <option value="python">python</option>
+          </select>
+          <p class="field-error" id="error-type" hidden></p>
+        </div>
+        <div class="field">
+          <label for="job-command">Comando</label>
+          <p class="hint" id="hint-command">Executável, ou caminho do script quando o tipo é <code>python</code>.</p>
+          <input id="job-command" name="command" type="text" autocomplete="off" required aria-describedby="hint-command error-command">
+          <p class="field-error" id="error-command" hidden></p>
+        </div>
+        <div class="field wide">
+          <label for="job-args">Argumentos</label>
+          <p class="hint" id="hint-args">Um por linha. Sem shell: <code>|</code>, <code>&gt;</code> e <code>$VAR</code> são literais.</p>
+          <textarea id="job-args" name="args" rows="3" spellcheck="false" aria-describedby="hint-args error-args"></textarea>
+          <p class="field-error" id="error-args" hidden></p>
+        </div>
+        <div class="field wide">
+          <label for="job-env">Variáveis de ambiente</label>
+          <p class="hint" id="hint-env">Uma por linha, no formato <code>CHAVE=VALOR</code>. Somam ao ambiente do serviço.</p>
+          <textarea id="job-env" name="env" rows="3" spellcheck="false" aria-describedby="hint-env error-env"></textarea>
+          <p class="field-error" id="error-env" hidden></p>
+        </div>
+        <div class="field">
+          <label for="job-timeout">Timeout</label>
+          <p class="hint" id="hint-timeout">Duração como <code>30s</code> ou <code>5m</code>. Vazio: sem limite.</p>
+          <input id="job-timeout" name="timeout" type="text" autocomplete="off" placeholder="30s" aria-describedby="hint-timeout error-timeout">
+          <p class="field-error" id="error-timeout" hidden></p>
+        </div>
+        <div class="field">
+          <label for="job-workdir">Diretório de trabalho</label>
+          <p class="hint" id="hint-workdir">Vazio: o diretório do serviço.</p>
+          <input id="job-workdir" name="workdir" type="text" autocomplete="off" aria-describedby="hint-workdir error-workdir">
+          <p class="field-error" id="error-workdir" hidden></p>
+        </div>
+        <div class="field">
+          <label for="job-interpreter">Interpretador</label>
+          <p class="hint" id="hint-interpreter">Só para <code>python</code>. Vazio: <code>python3</code>.</p>
+          <input id="job-interpreter" name="interpreter" type="text" autocomplete="off" placeholder="python3" aria-describedby="hint-interpreter error-interpreter">
+          <p class="field-error" id="error-interpreter" hidden></p>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="job-submit" type="submit">Criar job</button>
+        <p id="form-result" class="ok" role="status" hidden></p>
+      </div>
+    </form>
+  </section>
+
+  <section id="view-runs" aria-labelledby="runs-title" hidden>
+    <h2 id="runs-title" tabindex="-1">Execuções</h2>
+    <p class="hint">As 100 últimas execuções concluídas, mais as que estão em andamento. O histórico fica só na memória e um reinício recomeça vazio.</p>
+    <p id="runs-problem" class="problem" role="alert" hidden></p>
+    <p id="runs-empty" class="empty" hidden>Nenhuma execução ainda.</p>
+    <div class="table-wrap">
+      <table id="runs-table" hidden>
+        <caption class="sr-only">Execuções, do início mais recente para o mais antigo</caption>
+        <thead>
+          <tr><th scope="col">Job</th><th scope="col">Estado</th><th scope="col">Início</th><th scope="col">Duração</th><th scope="col">Código</th><th scope="col"><span class="sr-only">Saída</span></th></tr>
+        </thead>
+        <tbody id="runs-body"></tbody>
+      </table>
+    </div>
+    <div class="actions">
+      <button id="runs-more" type="button" hidden>Carregar mais antigas</button>
+      <button id="runs-reset" type="button" hidden>Recomeçar do início</button>
+    </div>
+  </section>
+
+  <section id="view-run" aria-labelledby="run-title" hidden>
+    <p><a id="run-back" href="#/execucoes">← Voltar para as execuções</a></p>
+    <h2 id="run-title" tabindex="-1">Execução</h2>
+    <p id="run-problem" class="problem" role="alert" hidden></p>
+    <p id="run-running" class="note" hidden>Em andamento: a saída aparece quando a execução terminar.</p>
+    <dl id="run-meta" class="meta" hidden></dl>
+    <div id="run-output" hidden>
+      <h3>stdout</h3>
+      <pre id="run-stdout" tabindex="0"></pre>
+      <p id="run-stdout-note" class="note" hidden>Saída truncada: o serviço guarda os primeiros 64 KiB.</p>
+      <h3>stderr</h3>
+      <pre id="run-stderr" tabindex="0"></pre>
+      <p id="run-stderr-note" class="note" hidden>Saída truncada: o serviço guarda os primeiros 64 KiB.</p>
+    </div>
+    <div class="actions">
+      <button id="run-reload" type="button" hidden>Recomeçar</button>
+    </div>
+  </section>
+
+  <section id="view-logs" aria-labelledby="logs-title" hidden>
+    <h2 id="logs-title" tabindex="-1">Log do serviço</h2>
+    <p class="hint">Do mais recente para o mais antigo. Fica só na memória; no systemd, o journal guarda o histórico completo.</p>
+    <p id="logs-dropped" class="note" hidden>Os registros mais antigos já saíram do anel de 1.000; o journal do sistema guarda o histórico completo.</p>
+    <p id="logs-problem" class="problem" role="alert" hidden></p>
+    <p id="logs-empty" class="empty" hidden>Nenhum registro ainda.</p>
+    <div class="table-wrap">
+      <table id="logs-table" hidden>
+        <caption class="sr-only">Registros do log do serviço, do mais recente para o mais antigo</caption>
+        <thead><tr><th scope="col">Hora</th><th scope="col">Nível</th><th scope="col">Mensagem</th></tr></thead>
+        <tbody id="logs-body"></tbody>
+      </table>
+    </div>
+    <div class="actions">
+      <button id="logs-more" type="button" hidden>Carregar mais antigos</button>
+      <button id="logs-reset" type="button" hidden>Recomeçar do início</button>
+    </div>
+  </section>
+</main>
+</body>
+</html>
