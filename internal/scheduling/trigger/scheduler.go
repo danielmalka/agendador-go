@@ -17,6 +17,17 @@ var parser = cron.NewParser(
 	cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor,
 )
 
+// parseSchedule is the only way into the library parser. A panic there becomes an error: robfig/cron
+// v3.0.1 panics on a TZ= or CRON_TZ= prefix with no expression, and a schedule can come from outside.
+func parseSchedule(s scheduling.Schedule) (schedule cron.Schedule, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("malformed expression %q (parser: %v)", s, r)
+		}
+	}()
+	return parser.Parse(string(s))
+}
+
 // Validator implements scheduling.ScheduleValidator using robfig/cron's parser.
 type Validator struct{}
 
@@ -29,7 +40,7 @@ func NewValidator() *Validator {
 
 // Validate reports whether s is a schedule accepted by the cron parser.
 func (*Validator) Validate(_ context.Context, s scheduling.Schedule) error {
-	_, err := parser.Parse(string(s))
+	_, err := parseSchedule(s)
 	return err
 }
 
@@ -60,7 +71,7 @@ func NewScheduler(obs scheduling.Observer) *Scheduler {
 // Prepare parses the job's schedule; the returned install adds it to the same cron, running or not.
 // Overlapping triggers are the caller's concern: fn runs on every one of them.
 func (s *Scheduler) Prepare(_ context.Context, j scheduling.Job, fn func(ctx context.Context)) (func() scheduling.EntryID, error) {
-	schedule, err := parser.Parse(string(j.Schedule))
+	schedule, err := parseSchedule(j.Schedule)
 	if err != nil {
 		return nil, fmt.Errorf("schedule job %q: %w", j.Name, err)
 	}

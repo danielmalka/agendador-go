@@ -12,6 +12,7 @@ import (
 
 	"github.com/danielmalka/agendador-go/internal/scheduling"
 	"github.com/danielmalka/agendador-go/internal/scheduling/mock"
+	"github.com/danielmalka/agendador-go/internal/scheduling/trigger"
 )
 
 func writeYAML(t *testing.T, content string) string {
@@ -87,5 +88,13 @@ func TestLoadInvalid(t *testing.T) {
 func TestLoadMissingFile(t *testing.T) {
 	if _, err := NewLoader(okSchedule).Load(context.Background(), filepath.Join(t.TempDir(), "nope.yml")); err == nil {
 		t.Fatal("want error for missing file")
+	}
+}
+
+func TestLoadReportsATimeZonePrefixWithoutExpression(t *testing.T) {
+	p := writeYAML(t, "jobs:\n  - {name: a, schedule: 'TZ=UTC', type: command, command: echo}\n")
+	_, err := NewLoader(trigger.NewValidator()).Load(context.Background(), p)
+	if err == nil || !strings.Contains(err.Error(), `job "a": invalid schedule "TZ=UTC"`) {
+		t.Fatalf("err = %v", err)
 	}
 }
