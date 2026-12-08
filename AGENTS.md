@@ -4,7 +4,7 @@ Instruções para quem altera este repositório. Comportamento para o usuário: 
 
 ## Dependências
 
-- Adapters (`internal/scheduling/jobfile`, `process`, `trigger`, `history`) importam o domínio `internal/scheduling`; o domínio não importa adapter, framework nem logger. Só `cmd/scheduler` conhece os adapters concretos. (origem: cartão 401, 2026-12-07, Malka)
+- Adapters (`internal/scheduling/jobfile`, `process`, `trigger`, `history`, `internal/http/server`) importam o domínio `internal/scheduling`; o domínio não importa adapter, framework nem logger. Só `cmd/scheduler` monta os adapters concretos; o `server` recebe por interface o que usa e importa só os tipos de `history`. (origem: cartão 401, 2026-12-07, Malka)
 - Convenções de Go e de pastas: `.agents/skills/go-way.md` e `.agents/skills/architecture.md`. (origem: cartão 401, 2026-12-07, Malka)
 
 ## Admissão e pausa
@@ -30,6 +30,15 @@ Instruções para quem altera este repositório. Comportamento para o usuário: 
 - Em memória, sem disco: todas as execuções em andamento, as 100 últimas concluídas por ordem de término, 64 KiB por fluxo; 1.000 registros de log de até 12 KiB. Reiniciar zera. (origem: cartão 401, 2026-12-07, Malka)
 - Copiar do `Event` só o que é mostrado: nunca a struct `Job` nem o `env`. (origem: cartão 401, 2026-12-07, Malka)
 - No observador de `cmd/scheduler`, o histórico vem antes do log, e só o primeiro fim de cada execução vale: um panic ao logar gera um segundo evento final. (origem: cartão 401, 2026-12-07, Backend)
+
+## API local
+
+- Um contrato só, `/api/v1`, para a tela e para o agente; ninguém grava o YAML por outro caminho. A tabela de operações e erros está no README. (origem: cartão 401, 2026-12-07, Malka)
+- Porta padrão 8899; `-web-port 0` é o modo antigo, idêntico: sem porta, sem trava do arquivo, sem histórico. (origem: cartão 401, 2026-12-07, Malka)
+- Fronteira de confiança: só `127.0.0.1`; todo caminho passa por `guard` (Host exato, cabeçalhos); toda rota que altera passa por `change` (Origin, `X-Local-Request`, JSON, 64 KiB); nenhuma ação em `GET`; sem CORS. Rota ou arquivo estático novo entra dentro disso. (origem: cartão 401, 2026-12-07, Malka)
+- Resposta de erro é texto fixo de `problem.go`; nunca `err.Error()`. (origem: cartão 401, 2026-12-07, Cinza)
+- Encerramento: `CloseAdmission` primeiro (espera um commit em andamento), depois `Stop` e o fechamento HTTP em paralelo no mesmo prazo. (origem: cartão 401, 2026-12-07, Malka)
+- Teste nunca usa a porta 8899: passe `-web-port 0` ou uma porta livre. (origem: cartão 401, 2026-12-07, Backend)
 
 ## Comandos
 
