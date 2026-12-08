@@ -38,6 +38,7 @@ Instruções para quem altera este repositório. Comportamento para o usuário: 
 - Fronteira de confiança: só `127.0.0.1`; todo caminho passa por `guard` (Host exato, cabeçalhos); toda rota que altera passa por `change` (Origin, `X-Local-Request`, JSON, 64 KiB); nenhuma ação em `GET`; sem CORS. Rota ou arquivo estático novo entra dentro disso. (origem: cartão 401, 2026-12-07, Malka)
 - Resposta de erro é texto fixo de `problem.go`; nunca `err.Error()`. (origem: cartão 401, 2026-12-07, Cinza)
 - Encerramento: `CloseAdmission` primeiro (espera um commit em andamento), depois `Stop` e o fechamento HTTP em paralelo no mesmo prazo. (origem: cartão 401, 2026-12-07, Malka)
+- `POST /api/v1/shutdown` entra nesse mesmo caminho, depois de enviar o `202`; o primeiro sinal que chegar em seguida vale como segundo e corta a espera. (origem: cartão 401, 2026-12-08, Cinza)
 - Teste nunca usa a porta 8899: passe `-web-port 0` ou uma porta livre. (origem: cartão 401, 2026-12-07, Backend)
 
 ## Interface web
@@ -51,6 +52,7 @@ Instruções para quem altera este repositório. Comportamento para o usuário: 
 
 - Uso local na máquina do dono, sem senha nem login: não adicione autenticação, e o agendador não recusa nem avisa quando roda como `root`. O risco (qualquer usuário local cria jobs com os privilégios do serviço) fica documentado no README. (origem: cartão 401, 2026-12-07, Malka)
 - Arquivo de jobs que não pode ser substituído (somente leitura, montagem `:ro`, link simbólico, hard link, ACL, diretório gravável por outros) não impede a subida: só a criação fica desligada (`writable:false`, `503 config_not_writable`), com o motivo no log sem caminho. Com `-web-port 0`, nada muda. (origem: cartão 401, 2026-12-07, Malka)
+- A tela terá um botão "Desligar", com confirmação, que faz o mesmo que o primeiro Ctrl+C, pela operação `POST /api/v1/shutdown`, aberta também a agentes locais. (origem: cartão 401, 2026-12-08, Malka)
 
 ## Comandos
 
